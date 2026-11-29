@@ -63,6 +63,13 @@ class OrderBlocks(unittest.TestCase):
         self.assertIn("closed -103.0, below the OB low -101.2", b["why"][2])
         self.assertTrue(b["why"][-1].startswith("Plan: sell at -101.2 (OB low), stop -99.5"))
 
+    def test_fvg_closed_through_is_filled(self):
+        o = the_ob(DOWN + OB + UP + HIGH + [(106.0, 100.5, 106.1, 100.2)])  # closes below the FVG low 101.2, above 99.5
+        self.assertEqual(o["state"], "tapped")
+        self.assertFalse(o["fvg_ok"])
+        self.assertIsNotNone(o["fvg_filled_t"])
+        self.assertTrue(the_ob(DOWN + OB + UP + HIGH)["fvg_ok"])
+
     def test_bearish_mirror(self):
         o = the_ob(DOWN + OB + UP + HIGH, mirror=True)
         self.assertEqual(o["dir"], "bearish")

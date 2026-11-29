@@ -6,7 +6,7 @@
 <main>
   <div class="pds-note"><b>Order blocks ready (Tom Camp, SMC lesson 3).</b> Bullish OB = the last down-close candle at a swing low,
     valid once a later candle closes above its high; bearish = the mirror image. "With FVG" = the move away left a fair value
-    gap (Tom's higher-probability kind). Ready = not traded back into since it became valid. Click a row (or hover it) for the reasons. <span id="hist"></span></div>
+    gap that no candle has closed back through since (Tom's higher-probability kind). Ready = not traded back into since it became valid. Click a row (or hover it) for the reasons. <span id="hist"></span></div>
 
   <div id="detail" style="display:none">
     <div class="section-head"><h2 id="d-title"></h2><span class="count" id="d-sub"></span></div>
@@ -55,7 +55,7 @@ function items() {
     if (cls !== 'all' && r.class !== cls) continue;
     const x = r.tfs[tf]; if (!x) continue;
     for (const o of x.obs) {
-      if (fvgOnly && !o.fvg) continue;
+      if (fvgOnly && !(o.fvg_ok ?? o.fvg)) continue;
       if (dir !== 'all' && o.dir !== dir) continue;
       out.push({ r, x, o });
     }
@@ -75,7 +75,7 @@ function row({ r, x, o }) {
   return `<tr data-sym="${esc(r.symbol)}" data-t="${esc(o.t)}" class="${on ? 'sel' : ''}" title="${esc((o.why || []).join('\n'))}">
     <td><b>${esc(r.symbol)}</b> <span class="tiny muted">${esc(r.class)}</span></td>
     <td>${dirTag(o.dir)}</td>
-    <td class="mono small">${fmt(o.zone[0], dg)} – ${fmt(o.zone[1], dg)}${o.fvg ? `<div class="tiny muted">FVG ${fmt(o.fvg[0], dg)} – ${fmt(o.fvg[1], dg)}</div>` : '<div class="tiny muted">no FVG</div>'}</td>
+    <td class="mono small">${fmt(o.zone[0], dg)} – ${fmt(o.zone[1], dg)}${o.fvg ? `<div class="tiny muted">FVG ${fmt(o.fvg[0], dg)} – ${fmt(o.fvg[1], dg)}${o.fvg_filled_t ? ' <span class="warn">filled</span>' : ''}</div>` : '<div class="tiny muted">no FVG</div>'}</td>
     <td class="mono small">${fmt(o.entry, dg)}</td><td class="mono small">${fmt(o.stop, dg)}<div class="tiny muted">${o.risk_pips} ${esc(r.unit)}</div></td>
     <td class="mono small">${tgt}<div class="tiny muted">2R ${fmt(o.t2r, dg)}</div></td>
     <td class="small">${o.in_zone ? '<span class="warn">in zone</span>' : `${o.dist_atr} ATR`}</td>
@@ -115,14 +115,14 @@ async function showDetail(scroll) {
   document.getElementById('detail').style.display = '';
   if (scroll) document.getElementById('detail').scrollIntoView({ behavior: 'smooth' });
   document.getElementById('d-title').innerHTML = `${esc(r.symbol)} ${dirTag(o.dir)} <span class="small muted">${tf.toUpperCase()} order block ${esc(nyShort(o.t))} NY</span>`;
-  document.getElementById('d-sub').textContent = `zone ${fmt(o.zone[0], dg)} – ${fmt(o.zone[1], dg)} · ${o.fvg ? 'with FVG' : 'no FVG'} · ${o.state}`;
+  document.getElementById('d-sub').textContent = `zone ${fmt(o.zone[0], dg)} – ${fmt(o.zone[1], dg)} · ${o.fvg_filled_t ? 'FVG filled' : o.fvg ? 'with FVG' : 'no FVG'} · ${o.state}`;
   document.getElementById('d-why').innerHTML = (o.why || ['Reasons appear after the next scan.']).map(w => `<li>${esc(w)}</li>`).join('');
   if (chart) chart.chart.remove();
   chart = makeChart(document.getElementById('chart'), dg);
   const bars = await api(`/api/bars/${encodeURIComponent(r.symbol)}/${tf}?n=300`);
   chart.series.setData(bars);
   zone(chart, o.zone[0], o.zone[1], '#9b7bff', 'OB');
-  if (o.fvg) zone(chart, o.fvg[0], o.fvg[1], '#5aa9ff', 'FVG');
+  if (o.fvg) zone(chart, o.fvg[0], o.fvg[1], o.fvg_filled_t ? '#5f6c7d' : '#5aa9ff', o.fvg_filled_t ? 'FVG (filled)' : 'FVG');
   hline(chart, o.entry, '#f5b84a', 'entry', 0, 2);
   hline(chart, o.stop, '#ff5d6c', 'stop', 0, 2);
   if (o.liq != null) hline(chart, o.liq, '#22c39a', 'liquidity', 2);

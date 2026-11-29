@@ -61,8 +61,11 @@ def _bullish(bars, n=2, spread=0.0):
             if bars[j].c < ob.l:
                 broken = j
                 break
+        # the FVG is spent once a candle closes back through it (below its lower edge)
+        fvg_filled = next((j for j in range(fvg[2] + 1, len(bars)) if bars[j].c < fvg[0]), None) if fvg else None
         out.append({"k": k, "valid": v, "known": known, "swing": s.i, "low": ob.l, "high": ob.h,
-                    "stop": swing_low - spread, "fvg": fvg, "tapped": tapped, "broken": broken, "highs": highs})
+                    "stop": swing_low - spread, "fvg": fvg, "fvg_filled": fvg_filled, "tapped": tapped, "broken": broken,
+                    "highs": highs})
     return out
 
 
@@ -136,6 +139,8 @@ def find(bars, spread=0.0, n=2, lookback=240, d1=None, digits=None):
                  "t2r": sign * (entry + 2 * risk), "liq": None if liq is None else sign * liq,
                  "liq_rr": None if liq is None else round((liq - entry) / risk, 2),
                  "fvg": None if not ob["fvg"] else sorted((sign * ob["fvg"][0], sign * ob["fvg"][1])),
+                 "fvg_filled_t": None if ob["fvg_filled"] is None else bars[ob["fvg_filled"]].t,
+                 "fvg_ok": bool(ob["fvg"]) and ob["fvg_filled"] is None,
                  "state": "fresh" if ob["tapped"] is None else "tapped",
                  "tapped_t": None if ob["tapped"] is None else bars[ob["tapped"]].t, "in_zone": in_zone,
                  "trade": res[0], "dist_atr": round((last.c - entry) / atr[-1], 2) if atr[-1] else None,
@@ -163,8 +168,14 @@ def _why(bars, ob, d, r, dg, spread, pd_level):
            f"(price shifted {'up' if bull else 'down'} and engulfed it)."]
     if ob["fvg"]:
         c3 = ob["fvg"][2]
-        out.append(f"FVG {f(r['fvg'][0])} – {f(r['fvg'][1])} left by the move away ({t(c3 - 2)} {lh} and {t(c3)} {hl} "
-                   f"don't overlap) → higher-probability OB.")
+        made = (f"FVG {f(r['fvg'][0])} – {f(r['fvg'][1])} left by the move away ({t(c3 - 2)} {lh} and {t(c3)} {hl} "
+                f"don't overlap)")
+        if ob["fvg_filled"] is None:
+            out.append(made + " → higher-probability OB.")
+        else:
+            j = ob["fvg_filled"]
+            out.append(made + f", but {t(j)} closed {f(bars[j].c)} back through it → FVG filled, no longer the "
+                       "higher-probability kind.")
     else:
         out.append("No FVG in the move away → lower probability (Tom rarely uses these).")
     if r["pd_sweep"]:
@@ -215,7 +226,7 @@ def board_row(sym, cfg, bars_by_tf, d1, price=None, keep=3):
             # risk in pips for FX, in price points otherwise (gold's 0.01 pip would read as thousands)
             fx = cfg["class"] == "fx"
             o["risk_pips"] = round(abs(o["entry"] - o["stop"]) / cfg["pip"], 1) if fx else round(abs(o["entry"] - o["stop"]), dg)
-            for k in ("t", "valid_t", "known_t", "tapped_t"):
+            for k in ("t", "valid_t", "known_t", "tapped_t", "fvg_filled_t"):
                 o[k] = None if o[k] is None else o[k].isoformat()
         row["tfs"][tf] = {"price": rnd(price if price is not None else bars[-1].c) if bars else None,
                           "last_t": bars[-1].end.isoformat() if bars else None, "obs": live}
