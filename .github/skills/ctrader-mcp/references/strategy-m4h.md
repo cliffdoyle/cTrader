@@ -59,6 +59,9 @@ Tom: 1 % per trade, 2 % once the account is +4 %, back to 1 % below +4 %. The da
 minimum volume and the volume for 1 % of a configurable balance; it flags setups whose minimum risk exceeds 2 %.
 
 ## Status
+- 2026-11-29: **Live 4H scan replaced** by the previous-day sweep scanner (user: show only pairs whose previous day
+  high/low was swept). `/m4h` redirects to `/sweeps`; `engine/m4h_live.py` and `m4h.html` removed; `engine/m4h.py` +
+  `m4h_backtest.py` kept for research. See README "Previous-day sweep scanner" and findings.md 2026-11-29.
 - 2026-11-25: **Backtest — no edge.** Engine `scanner/ictscan/engine/m4h.py` (tests `tests/test_m4h.py`, 11), runner
   `python -m ictscan.m4h_backtest [--anchor broker|tom]` on `DATA_DIR/hist-m4h.db` (Open API, 46 markets: D1 ~4 y,
   H4 ~16 months, M30 21 Oct 2025 → 25 Nov 2026). 12,911 manipulation candles (broker H4). Every entry × target × filter

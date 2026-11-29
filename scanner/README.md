@@ -59,14 +59,30 @@ grade (`grade()` in `engine/setups.py`):
 The dashboard lists and notifies only the grades in `SHOW_GRADES` (default `("A",)`); all setups are still stored.
 News is not checked — look at the economic calendar before acting.
 
-## 4H manipulation scanner (`/m4h`)
-Tom Camp's 4H manipulation candle on 46 markets (`M4H_SYMBOLS` in `config.py`: 28 FX pairs, gold/silver, 11 indices,
-oil/gas, BTC/ETH). Rules: [strategy-m4h.md](../.github/skills/ctrader-mcp/references/strategy-m4h.md); engine
-`engine/m4h.py`, records `engine/m4h_live.py`, page `web/static/m4h.html`. Runs only on the Open API scanner (the droplet;
-`ICTSCAN_M4H=1` forces it) once per M30 close: syncs D1/H4/M30, re-simulates the last 14 days (open setups up to 25 days),
-stores every candle and pops up only those with the D1 bias and H4 momentum (`M4H_ALERT`). **Backtest: no edge** — every
-entry × target × session lost money over 13 months; the page says so. Backtest: `python -m ictscan.m4h_backtest
-[--anchor broker|tom]` on `hist-m4h.db`; publish the summary to the page with `--publish <summary.json>`.
+## Previous-day sweep scanner (`/sweeps`)
+Lists the markets (46: `M4H_SYMBOLS` in `config.py` — 28 FX pairs, gold/silver, 11 indices, oil/gas, BTC/ETH) whose price
+traded through the previous trading day's high or low today (17:00 → 17:00 New York, Pepperstone's D1 candle) **and**
+whose latest 1H candle closed back inside the previous day's range. A pop-up comes once per market and side per day when
+the first 1H candle closes back inside; when a later 1H candle closes back beyond the level the market leaves the list
+("accepted"). Engine `engine/pdsweep.py`, records `engine/pdsweep_live.py`, page `web/static/sweeps.html`. Runs only on
+the Open API scanner (the droplet; `ICTSCAN_PDS=1` forces it), every scan on M5 candles (1H built from them).
+Past year: on 86 % of market-days a previous-day level is traded through; at a given time about 13–18 markets are
+"swept" by this definition; after a confirmed sweep price went back through the sweep extreme before the previous day's
+midpoint 54 % of the time (midpoint first 31 %) — a place to look, not an entry.
+
+It replaced (2026-11-29) the live 4H manipulation candle scan; `/m4h` now redirects here. The 4H research code stays:
+`engine/m4h.py` and `python -m ictscan.m4h_backtest [--anchor broker|tom]` on `hist-m4h.db` (no edge found).
+
+## Order blocks tab (`/obs`)
+Tom Camp's order blocks (SMC lesson 3, video 0UyvuQ9HgBY) on the same 46 markets, H1 by default and H4: the last
+down-close (up-close) candle at a swing low (high), valid once a later candle closes beyond its high (low); "with FVG" when
+the move away left a fair value gap. The tab lists the order blocks price is in now and the 3 nearest untouched ones per
+side per market, with entry (near edge), stop (beyond the swing + spread), target (nearest untaken swing = liquidity) and
+2R; a close beyond the far edge removes one. Confluence flags: the OB's swing went through the previous day's level, and the
+market is on the PD sweeps list on that side today. Engine `engine/orderblocks.py` (`find`, `board_row`), computed in
+`Scanner.scan_pds` every scan (H1 synced hourly for the 36 extra markets), stored as meta `ob_board`; no pop-ups.
+Backtest (past year, 46 markets, costs included, H1 built from M30): H1 with FVG −0.16 R/trade at 2R (without FVG
+−0.33 R), with the swing through the previous day's level −0.09 R, H4 with FVG −0.10 R — no version made money.
 
 ## MMXM — the main strategy (2026-10-24)
 The user's chosen model: ICT market maker buy/sell models with SMT across NAS100/US30/US500, rules in

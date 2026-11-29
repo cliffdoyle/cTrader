@@ -170,7 +170,7 @@ class Store:
 
 
 LEVEL = {"watch": "info", "armed": "alert", "limit": "alert", "triggered": "alert", "breakeven_set": "alert",
-         "add_limit": "alert", "add": "alert",
+         "add_limit": "alert", "add": "alert", "swept": "alert", "accepted": "info",
          "target": "result", "stopped": "result", "breakeven": "result", "invalidated": "info", "expired": "info", "missed": "info"}
 
 

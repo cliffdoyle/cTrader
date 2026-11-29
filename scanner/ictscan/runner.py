@@ -7,10 +7,10 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from . import weekly
-from .config import (M4H_ENABLED, M4H_LOOKBACK_DAYS, M4H_SYMBOLS, M4H_TIMEFRAMES, M4H_WINDOW, PARAMS, REFRESH,
-                     SCAN_DELAY_SECONDS, SYMBOLS, TIMEFRAMES, WINDOW)
+from .config import (M4H_SYMBOLS, OB_TIMEFRAMES, PARAMS, PDS_ENABLED, PDS_TIMEFRAMES, PDS_WINDOW, REFRESH, SCAN_DELAY_SECONDS,
+                     SYMBOLS, TIMEFRAMES, WINDOW)
 from .data import parse, sync
-from .engine import m4h, m4h_live, mmxm
+from .engine import mmxm, orderblocks, pdsweep, pdsweep_live
 from .engine.context import Context
 from .engine.core import make_bars
 from .engine.mmxm_live import live_setups
@@ -30,7 +30,7 @@ class Scanner:
         self.last_fetch = {}
         self.stop = threading.Event()
         self.scan_now = threading.Event()
-        self.m4h_slot = None
+        self.pds_synced = {}  # (symbol, tf) → time of the last fetch for the sweep scanner
 
     def health(self, status, message, **extra):
         h = {"status": status, "message": message, "at": datetime.now(timezone.utc).isoformat(), **extra}
@@ -109,12 +109,12 @@ class Scanner:
                     log.exception("SMT analysis failed (%s)", pair)
                     errors.append(f"SMT {pair}: {e}")
         try:
-            new_notes += self.scan_m4h(server_now, quiet_before, offline_since, errors)
+            new_notes += self.scan_pds(server_now, quiet_before, offline_since, errors)
         except MCPUnavailable:
             raise
         except Exception as e:
-            log.exception("M4H scan failed")
-            errors.append(f"M4H: {e}")
+            log.exception("PD sweep scan failed")
+            errors.append(f"PD sweeps: {e}")
         try:
             new_notes += weekly.maybe_notify(self.store, server_now)
         except Exception as e:
@@ -129,56 +129,49 @@ class Scanner:
         self.health("ok" if not errors else "degraded", msg, errors=errors, last_scan=server_now.isoformat(), duration_s=dur)
         log.info(msg)
 
-    def scan_m4h(self, server_now, quiet_before, offline_since, errors):
-        """4H manipulation candles on config.M4H_SYMBOLS, once per M30 close (every 30 minutes)."""
-        if not M4H_ENABLED:
+    def scan_pds(self, server_now, quiet_before, offline_since, errors):
+        """Previous-day high/low sweeps and order blocks (H1/H4) on config.M4H_SYMBOLS, every scan."""
+        if not PDS_ENABLED:
             return 0
-        slot = int(server_now.timestamp()) // 1800
-        if slot == self.m4h_slot:
-            return 0
-        bars_by_sym = {}
+        day0, _ = pdsweep.day_bounds(server_now)
+        board, recs, obs = [], [], []
         for sym in M4H_SYMBOLS:
             try:
-                for tf in M4H_TIMEFRAMES:
-                    if tf != "m30" and sym in SYMBOLS:
-                        continue  # the main scan keeps D1/H4 of its own symbols fresh
-                    if tf == "d1" and self.m4h_slot is not None and slot % 2:
-                        continue  # D1 hourly
-                    sync(self.client, self.store, sym, tf, server_now)
-                b = {tf: make_bars(self.store.load_bars(sym, tf, M4H_WINDOW[tf]), tf) for tf in M4H_TIMEFRAMES}
-                if all(len(x) >= 50 for x in b.values()):
-                    bars_by_sym[sym] = b
-                else:
-                    errors.append(f"M4H {sym}: not enough history yet")
+                for tf in PDS_TIMEFRAMES:
+                    if sym in SYMBOLS:
+                        break  # the main scan keeps D1/H4/H1/M5 of its own symbols fresh
+                    last = self.pds_synced.get((sym, tf))
+                    due = {"m5": True, "h4": last is None or server_now - last >= timedelta(minutes=30),
+                           "h1": last is None or int(server_now.timestamp()) // 3600 != int(last.timestamp()) // 3600,
+                           # D1: once per trading day (after 17:00 NY) and hourly as a fallback
+                           "d1": last is None or last < day0 or server_now - last >= timedelta(hours=1)}[tf]
+                    if due:
+                        sync(self.client, self.store, sym, tf, server_now)
+                        self.pds_synced[(sym, tf)] = server_now
+                b = {tf: make_bars(self.store.load_bars(sym, tf, PDS_WINDOW[tf]), tf) for tf in PDS_TIMEFRAMES}
+                try:
+                    obs.append(orderblocks.board_row(sym, M4H_SYMBOLS[sym], {tf: b[tf] for tf in OB_TIMEFRAMES}, b["d1"],
+                                                     price=b["m5"][-1].c if b["m5"] else None))
+                except Exception as e:
+                    log.exception("order blocks failed for %s", sym)
+                    errors.append(f"Order blocks {sym}: {e}")
+                row = pdsweep.scan(b["d1"], b["h4"], b["m5"], server_now)
+                if row is None:
+                    errors.append(f"PD sweeps {sym}: no previous day yet")
+                    continue
+                br = pdsweep_live.board_row(sym, row)
+                board.append(br)
+                recs += pdsweep_live.records(br, row)
             except MCPUnavailable:
                 raise
             except Exception as e:  # one bad symbol must not stop the others
-                log.exception("M4H data failed for %s", sym)
-                errors.append(f"M4H {sym}: {e}")
-        # Keep following stored setups that are still open (a swing-liquidity target can take weeks), within the candles
-        # held in memory; older ones are closed as no longer tracked.
-        horizon = server_now - timedelta(days=25)
-        since = server_now - timedelta(days=M4H_LOOKBACK_DAYS)
-        stale = []
-        for a in self.store.setups(active_only=True, kinds=["M4H"], limit=2000):
-            conf = parse(a["m4h"]["conf_t"])
-            if conf < horizon:
-                a["stage"], a["stage_t"] = "done", server_now.isoformat()
-                a["m4h"]["untracked"] = True
-                stale.append(a)
-            else:
-                since = min(since, conf)
-        recs, board = m4h_live.live(bars_by_sym, server_now, (server_now - since).total_seconds() / 86400)
-        fresh = self.store.get_meta("m4h_initialized", False) and self.store.get_meta("m4h_rules") == m4h.RULES_VERSION
-        quiet = quiet_before if fresh else server_now.isoformat()
-        new = self.store.save_setups([r for r in recs if r["m4h"]["alert"]], quiet, offline_since)
-        self.store.save_setups([r for r in recs if not r["m4h"]["alert"]] + stale, "9999")  # listed, no pop-up
-        self.store.set_meta("m4h_board", {"t": server_now.isoformat(), "rows": board})
-        self.store.set_meta("m4h_initialized", True)
-        self.store.set_meta("m4h_rules", m4h.RULES_VERSION)
-        self.m4h_slot = slot
-        log.info("M4H: %d markets, %d candles in the last %.0f days, %d new notifications", len(bars_by_sym), len(recs),
-                 (server_now - since).total_seconds() / 86400, new)
+                log.exception("PD sweeps failed for %s", sym)
+                errors.append(f"PD sweeps {sym}: {e}")
+        quiet = quiet_before if self.store.get_meta("pds_initialized", False) else server_now.isoformat()
+        new = self.store.save_setups(recs, quiet, offline_since)
+        self.store.set_meta("pds_board", {"t": server_now.isoformat(), "day_start": day0.isoformat(), "rows": board})
+        self.store.set_meta("pds_initialized", True)
+        self.store.set_meta("ob_board", {"t": server_now.isoformat(), "rows": obs})
         return new
 
     def run_forever(self):

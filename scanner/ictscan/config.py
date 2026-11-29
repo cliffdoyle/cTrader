@@ -21,7 +21,7 @@ SYMBOLS = {
 # Use ("A", "B", "C") to list everything again.
 SHOW_GRADES = ("A",)
 # Setups whose notifications pop up even while the old S1–S4 alerts are muted (store meta "alerts_muted").
-ALERT_SETUPS = ("MMXM", "M4H")
+ALERT_SETUPS = ("MMXM", "PDS")
 # What the dashboard shows (all symbols are still scanned and stored). Empty tuple = no restriction.
 DASHBOARD_SYMBOLS = ("NAS100", "US30", "US500")
 DASHBOARD_SETUPS = ("MMXM",)
@@ -67,7 +67,7 @@ PARAMS = {
     "enabled_setups": ["S1", "S2", "S3", "S4"],
 }
 
-# 4H manipulation candle scanner (engine/m4h.py, strategy-m4h.md). Its own market list and timeframes; the existing
+# 46-market list (4H research backtest and the previous-day sweep scanner). Its own timeframes; the existing
 # analysis above is unchanged. (asset class, digits, pip, spread, cost): spread = stop buffer (typical spread),
 # cost = round trip incl. commission (Razor: FX/metals ≈ $7 per lot), both in price; from live quotes 2026-11-25 × ~1.5.
 _M4H = """
@@ -91,12 +91,13 @@ ETHUSD crypto 2 0.1 2.0 3.0
 _w = _M4H.split()
 M4H_SYMBOLS = {_w[k]: {"class": _w[k + 1], "digits": int(_w[k + 2]), "pip": float(_w[k + 3]), "spread": float(_w[k + 4]),
                        "cost": float(_w[k + 5])} for k in range(0, len(_w), 6)}
-M4H_TIMEFRAMES = ("d1", "h4", "m30")
-M4H_WINDOW = {"d1": 400, "h4": 600, "m30": 1500}
-M4H_LOOKBACK_DAYS = 14   # candles re-simulated every scan (older records keep their last stored state)
-# Pop-up filter for new M4H candles (user 2026-11-25: a manipulation candle in any session is valid); every candle is
-# still stored and listed on /m4h. sessions=() = no session restriction.
-M4H_ALERT = {"bias": True, "momentum": True, "sessions": ()}
+M4H_TIMEFRAMES = ("d1", "h4", "m30")   # 4H research backtest (m4h_backtest.py) only
+# Previous-day sweep scanner (engine/pdsweep.py, page /sweeps) on the same 46 markets; replaced the live 4H scan
+# 2026-11-29 (user). D1 = previous day's high/low, H4 = structure context, M5 = today's candles (1H built from them).
+PDS_TIMEFRAMES = ("d1", "h4", "h1", "m5")
+PDS_WINDOW = {"d1": 400, "h4": 600, "h1": 1000, "m5": 400}
+# Order blocks tab (engine/orderblocks.py, page /obs) on the same markets: H1 (default view) and H4.
+OB_TIMEFRAMES = ("h1", "h4")
 
 DATA_DIR = Path(os.environ.get("ICTSCAN_DATA", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ictscan"))
 DB_PATH = DATA_DIR / "ictscan.db"
@@ -105,8 +106,8 @@ MCP_ENDPOINT = os.environ.get("ICTSCAN_MCP", "http://127.0.0.1:9876/mcp/")
 # Where candles come from: "mcp" = cTrader desktop app on this PC; "openapi" = cTrader Open API (no desktop app needed,
 # e.g. on a server). Open API credentials go in DATA_DIR/openapi.env or environment variables (see openapi.py).
 DATA_SOURCE = os.environ.get("ICTSCAN_SOURCE", "mcp").lower()
-# 4H manipulation scanner: runs where candles come from the Open API (the droplet); the PC scanner (desktop MCP) skips it.
-M4H_ENABLED = os.environ.get("ICTSCAN_M4H", "1" if DATA_SOURCE == "openapi" else "0") == "1"
+# Previous-day sweep scanner: runs where candles come from the Open API (the droplet); the PC scanner (desktop MCP) skips it.
+PDS_ENABLED = os.environ.get("ICTSCAN_PDS", "1" if DATA_SOURCE == "openapi" else "0") == "1"
 WEB_HOST = os.environ.get("ICTSCAN_HOST", "127.0.0.1")
 WEB_PORT = int(os.environ.get("ICTSCAN_PORT", "8765"))
 # Dashboard login (HTTP Basic). Required whenever the dashboard is reachable from the internet.
