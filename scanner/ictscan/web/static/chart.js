@@ -12,6 +12,12 @@ function makeChart(container, digits) {
     timeScale: { borderColor: '#263040', timeVisible: true, secondsVisible: false,
       tickMarkFormatter: (t, type) => (type >= 3 ? NY_TICK_TIME : NY_TICK_DAY).format(new Date(t * 1000)) },
     localization: { timeFormatter: t => nyShort(t) + ' NY' },
+    // TradingView-style crosshair: follows the mouse freely (no magnet snapping to candle OHLC), thin dashed grey lines
+    crosshair: {
+      mode: LightweightCharts.CrosshairMode.Normal,
+      vertLine: { color: '#758696', width: 1, style: LightweightCharts.LineStyle.Dashed, labelBackgroundColor: '#363c4e' },
+      horzLine: { color: '#758696', width: 1, style: LightweightCharts.LineStyle.Dashed, labelBackgroundColor: '#363c4e' },
+    },
     autoSize: true,
   });
   const series = chart.addCandlestickSeries({

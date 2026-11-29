@@ -17,7 +17,7 @@ from __future__ import annotations
 import bisect
 
 from .core import atr_series, find_swings
-from .m4h import RangeMin, day_bounds, mirror
+from .m4h import NY, RangeMin, day_bounds, mirror
 
 LOOKBACK = {"h1": 240, "h4": 120}   # only OBs that became valid within this many candles (H1 ≈ 10 trading days)
 MAX_VALID_BARS = 10                  # the engulfing close must come within this many candles of the OB candle
@@ -100,10 +100,11 @@ def simulate(bars, entry, stop, target, start):
     return ("open" if fill is not None else "waiting"), fill, None
 
 
-def find(bars, spread=0.0, n=2, lookback=240, d1=None):
+def find(bars, spread=0.0, n=2, lookback=240, d1=None, digits=None):
     """Live order blocks (not broken) that became valid within the last `lookback` candles, both directions, with the
     trade plan and its state. Prices are real (bearish ones un-mirrored). With `d1` (broker daily candles) each OB is
-    flagged `pd_sweep` when its swing low (high) traded beyond the previous trading day's low (high)."""
+    flagged `pd_sweep` when its swing low (high) traded beyond the previous trading day's low (high). With `digits`
+    each OB gets `why`: short reasons per rule (prices rounded to `digits`, New York times)."""
     if len(bars) < 30:
         return []
     atr = atr_series(bars)
@@ -124,11 +125,12 @@ def find(bars, spread=0.0, n=2, lookback=240, d1=None):
             res = simulate(src, entry, stop, entry + 2 * risk, ob["known"] + 1)
             last = src[-1]
             in_zone = last.l <= ob["high"] and ob["tapped"] is not None
-            pd = None
+            pd = pd_level = None
             if d1:
                 k = bisect.bisect_right(d1_end, day_bounds(bars[ob["swing"]].t)[0]) - 1
                 if k >= 0:
-                    pd = (ob["stop"] + spread) < (d1[k].l if sign > 0 else -d1[k].h)
+                    pd_level = d1[k].l if sign > 0 else d1[k].h
+                    pd = (ob["stop"] + spread) < sign * pd_level
             r = {"dir": d, "t": bars[ob["k"]].t, "valid_t": bars[ob["valid"]].end, "known_t": bars[ob["known"]].end,
                  "zone": sorted((sign * ob["low"], sign * ob["high"])), "entry": sign * entry, "stop": sign * stop,
                  "t2r": sign * (entry + 2 * risk), "liq": None if liq is None else sign * liq,
@@ -138,7 +140,46 @@ def find(bars, spread=0.0, n=2, lookback=240, d1=None):
                  "tapped_t": None if ob["tapped"] is None else bars[ob["tapped"]].t, "in_zone": in_zone,
                  "trade": res[0], "dist_atr": round((last.c - entry) / atr[-1], 2) if atr[-1] else None,
                  "age": len(src) - 1 - ob["known"], "pd_sweep": pd}
+            if digits is not None:
+                r["why"] = _why(bars, ob, d, r, digits, spread, pd_level)
             out.append(r)
+    return out
+
+
+def _why(bars, ob, d, r, dg, spread, pd_level):
+    """Short rule-by-rule reasons for one order block (real prices, New York times)."""
+    bull = d == "bullish"
+    f = lambda v: f"{v:.{dg}f}"  # noqa: E731
+    t = lambda i: bars[i].t.astimezone(NY).strftime("%a %d %b %H:%M")  # noqa: E731
+    sw, k, v = bars[ob["swing"]], bars[ob["k"]], bars[ob["valid"]]
+    hl, lh, ext = ("low", "high", sw.l) if bull else ("high", "low", sw.h)
+    color = "down" if bull else "up"
+    far, near = (r["zone"][0], r["zone"][1]) if bull else (r["zone"][1], r["zone"][0])
+    out = [f"Swing {hl} {f(ext)} at {t(ob['swing'])} ({'lower' if bull else 'higher'} than the 2 candles either side).",
+           (f"OB = the last {color}-close candle at that swing: {t(ob['k'])}" if ob["k"] == ob["swing"] else
+            f"OB = the last {color}-close candle before the swing: {t(ob['k'])}")
+           + f" (O {f(k.o)} → C {f(k.c)}); zone = its full range {f(r['zone'][0])} – {f(r['zone'][1])}.",
+           f"Valid: {t(ob['valid'])} closed {f(v.c)}, {'above' if bull else 'below'} the OB {lh} {f(near)} "
+           f"(price shifted {'up' if bull else 'down'} and engulfed it)."]
+    if ob["fvg"]:
+        c3 = ob["fvg"][2]
+        out.append(f"FVG {f(r['fvg'][0])} – {f(r['fvg'][1])} left by the move away ({t(c3 - 2)} {lh} and {t(c3)} {hl} "
+                   f"don't overlap) → higher-probability OB.")
+    else:
+        out.append("No FVG in the move away → lower probability (Tom rarely uses these).")
+    if r["pd_sweep"]:
+        out.append(f"Its swing went {'below' if bull else 'above'} the previous day {hl} {f(pd_level)} (PD sweep).")
+    if ob["tapped"] is None:
+        out.append("Untouched since it became valid (fresh).")
+    else:
+        tb = bars[ob["tapped"]]
+        out.append(f"Price came back into it at {t(ob['tapped'])} ({'low' if bull else 'high'} "
+                   f"{f(tb.l if bull else tb.h)}); no close beyond {f(far)}, so still valid.")
+    plan = (f"Plan: {'buy' if bull else 'sell'} at {f(r['entry'])} (OB {lh}), stop {f(r['stop'])} "
+            f"({'below' if bull else 'above'} the swing {hl} + {f(spread)} spread)")
+    plan += (f", target {f(r['liq'])} (nearest untaken swing {lh}, {r['liq_rr']}R) or 2R {f(r['t2r'])}." if r["liq"] is not None
+             else f", target 2R {f(r['t2r'])} (no untaken swing {lh} known).")
+    out.append(plan)
     return out
 
 
@@ -151,7 +192,7 @@ def board_row(sym, cfg, bars_by_tf, d1, price=None, keep=3):
     row = {"symbol": sym, "class": cfg["class"], "digits": dg, "unit": "pips" if cfg["class"] == "fx" else "pts",
            "pip": cfg["pip"], "tfs": {}}
     for tf, bars in bars_by_tf.items():
-        obs = find(bars, cfg["spread"], lookback=LOOKBACK[tf], d1=d1)
+        obs = find(bars, cfg["spread"], lookback=LOOKBACK[tf], d1=d1, digits=dg)
         newest = {}
         for o in obs:  # two swing points in one leg can give two OBs with the same FVG: keep the newest
             key = (o["dir"], tuple(o["fvg"]) if o["fvg"] else ("t", o["t"]))

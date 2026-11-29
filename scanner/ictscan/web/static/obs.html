@@ -6,11 +6,12 @@
 <main>
   <div class="pds-note"><b>Order blocks ready (Tom Camp, SMC lesson 3).</b> Bullish OB = the last down-close candle at a swing low,
     valid once a later candle closes above its high; bearish = the mirror image. "With FVG" = the move away left a fair value
-    gap (Tom's higher-probability kind). Ready = not traded back into since it became valid. <span id="hist"></span></div>
+    gap (Tom's higher-probability kind). Ready = not traded back into since it became valid. Click a row (or hover it) for the reasons. <span id="hist"></span></div>
 
   <div id="detail" style="display:none">
     <div class="section-head"><h2 id="d-title"></h2><span class="count" id="d-sub"></span></div>
     <div class="panel"><div id="chart" class="chart"></div></div>
+    <div class="panel small ob-why"><b>Why this order block</b><ol id="d-why"></ol></div>
   </div>
 
   <div class="pds-bar">
@@ -71,7 +72,7 @@ function row({ r, x, o }) {
   const agree = st => st === o.dir ? '<span class="bull">✓</span>' : '';
   const tgt = o.liq != null ? `${fmt(o.liq, dg)} <span class="muted">${o.liq_rr}R</span>` : '<span class="muted">—</span>';
   const on = selected && selected.sym === r.symbol && selected.t === o.t;
-  return `<tr data-sym="${esc(r.symbol)}" data-t="${esc(o.t)}" class="${on ? 'sel' : ''}">
+  return `<tr data-sym="${esc(r.symbol)}" data-t="${esc(o.t)}" class="${on ? 'sel' : ''}" title="${esc((o.why || []).join('\n'))}">
     <td><b>${esc(r.symbol)}</b> <span class="tiny muted">${esc(r.class)}</span></td>
     <td>${dirTag(o.dir)}</td>
     <td class="mono small">${fmt(o.zone[0], dg)} – ${fmt(o.zone[1], dg)}${o.fvg ? `<div class="tiny muted">FVG ${fmt(o.fvg[0], dg)} – ${fmt(o.fvg[1], dg)}</div>` : '<div class="tiny muted">no FVG</div>'}</td>
@@ -115,6 +116,7 @@ async function showDetail(scroll) {
   if (scroll) document.getElementById('detail').scrollIntoView({ behavior: 'smooth' });
   document.getElementById('d-title').innerHTML = `${esc(r.symbol)} ${dirTag(o.dir)} <span class="small muted">${tf.toUpperCase()} order block ${esc(nyShort(o.t))} NY</span>`;
   document.getElementById('d-sub').textContent = `zone ${fmt(o.zone[0], dg)} – ${fmt(o.zone[1], dg)} · ${o.fvg ? 'with FVG' : 'no FVG'} · ${o.state}`;
+  document.getElementById('d-why').innerHTML = (o.why || ['Reasons appear after the next scan.']).map(w => `<li>${esc(w)}</li>`).join('');
   if (chart) chart.chart.remove();
   chart = makeChart(document.getElementById('chart'), dg);
   const bars = await api(`/api/bars/${encodeURIComponent(r.symbol)}/${tf}?n=300`);

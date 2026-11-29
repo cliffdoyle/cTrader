@@ -292,3 +292,4 @@ details.smt-more { margin-top:10px; } details.smt-more > summary { cursor:pointe
 .pds-bar { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
 .info-t { color:var(--info); }
 #d-checks { line-height:1.7; padding:12px 16px; }
+.ob-why { padding:12px 16px; line-height:1.6; } .ob-why ol { margin:6px 0 0; padding-left:20px; }

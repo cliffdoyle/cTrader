@@ -54,6 +54,15 @@ class OrderBlocks(unittest.TestCase):
     def test_close_below_the_low_removes_it(self):
         self.assertIsNone(the_ob(DOWN + OB + UP + HIGH + [(106.0, 99.0, 106.1, 98.8)]))
 
+    def test_reasons(self):
+        (o,) = [x for x in orderblocks.find(bars(DOWN + OB + UP + HIGH), digits=1) if x["t"] == T0 + 23 * H]
+        self.assertIn("last down-close candle", o["why"][1])
+        self.assertIn("closed 103.0, above the OB high 101.2", o["why"][2])
+        self.assertTrue(o["why"][3].startswith("FVG 101.2 – 102.0"))
+        (b,) = [x for x in orderblocks.find(bars(DOWN + OB + UP + HIGH, True), digits=1) if x["t"] == T0 + 23 * H]
+        self.assertIn("closed -103.0, below the OB low -101.2", b["why"][2])
+        self.assertTrue(b["why"][-1].startswith("Plan: sell at -101.2 (OB low), stop -99.5"))
+
     def test_bearish_mirror(self):
         o = the_ob(DOWN + OB + UP + HIGH, mirror=True)
         self.assertEqual(o["dir"], "bearish")
