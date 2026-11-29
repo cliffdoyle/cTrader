@@ -113,17 +113,6 @@ class Mirror(unittest.TestCase):
         self.assertEqual(plan(s, "E3")["fvg"]["high"], -102.4)
 
 
-class LiveRecord(unittest.TestCase):
-    def test_record_stays_armed_while_a_trade_is_open(self):
-        from ictscan.engine import m4h_live
-        (s,) = the_setup(P + C + AFTER)
-        rec = m4h_live.to_record("EURUSD", s)
-        self.assertEqual(rec["id"], f"EURUSD-M4H-bear-{int((T0 + 8 * STEP).timestamp())}")
-        self.assertEqual(rec["stage"], "armed")  # E1 at 2R is still open
-        self.assertEqual(rec["timeline"][0]["stage"], "armed")
-        self.assertEqual([p["id"] for p in rec["m4h"]["plans"]], ["E1", "E2", "E3", "E5"])
-
-
 class Context(unittest.TestCase):
     def test_session_and_day(self):
         self.assertEqual(m4h.session_of(datetime(2026, 11, 2, 8, 0, tzinfo=timezone.utc)), "London")  # 03:00 NY

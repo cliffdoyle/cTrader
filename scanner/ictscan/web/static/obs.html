@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ICT Scanner — Order blocks</title><link rel="stylesheet" href="/static/style.css">
+<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script></head>
+<body>
+<main>
+  <div class="pds-note"><b>Order blocks ready (Tom Camp, SMC lesson 3).</b> Bullish OB = the last down-close candle at a swing low,
+    valid once a later candle closes above its high; bearish = the mirror image. "With FVG" = the move away left a fair value
+    gap (Tom's higher-probability kind). Ready = not traded back into since it became valid. <span id="hist"></span></div>
+
+  <div id="detail" style="display:none">
+    <div class="section-head"><h2 id="d-title"></h2><span class="count" id="d-sub"></span></div>
+    <div class="panel"><div id="chart" class="chart"></div></div>
+  </div>
+
+  <div class="pds-bar">
+    <div class="tabs seg" id="f-tf"></div>
+    <div class="tabs seg" id="f-fvg"></div>
+    <div class="tabs seg" id="f-dir"></div>
+    <div class="tabs seg" id="f-class"></div>
+  </div>
+
+  <div class="section-head"><h2>Price in an order block now</h2><span class="count" id="zone-sub"></span></div>
+  <div class="panel"><table class="matrix" id="zone"></table></div>
+
+  <div class="section-head"><h2>Ready — nearest untouched order blocks</h2><span class="count" id="ready-sub"></span></div>
+  <div class="panel"><table class="matrix" id="ready"></table></div>
+
+  <footer class="note">Zone = the order block candle's full range. Plan as taught: entry at the near edge (top of a bullish OB,
+    bottom of a bearish one), stop beyond the swing low (high) plus the spread, target the nearest untaken swing high (low) =
+    liquidity; 2R shown as well. Distance = from the latest price to the entry in ATRs of that timeframe. "PD sweep" = the OB's
+    swing went through the previous day's low (high); "swept today" = the market is on the PD sweeps list on that side now.
+    Order blocks that became valid within the last 10 trading days (H1) / about 20 days (H4); a close beyond the far edge
+    removes one. 46 markets, updated every 5 minutes. Not trading advice; the scanner never places orders.</footer>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/chart.js"></script>
+<script>
+startShell();
+const CLASSES = ['all', 'fx', 'index', 'metal', 'energy', 'crypto'];
+const HIST = 'Backtest, past year, 46 markets, costs included: H1 OBs with an FVG −0.16R per trade at 2R (without FVG −0.33R); '
+  + 'with the OB\'s swing through the previous day\'s level −0.09R; H4 with FVG −0.10R. Better than random entries, but no version made money — use it to find where to look.';
+const q = new URLSearchParams(location.search);
+let data = null, tf = q.get('tf') || 'h1', fvgOnly = true, dir = 'all', cls = 'all', selected = q.get('sym') ? { sym: q.get('sym'), t: q.get('t') } : null, chart = null;
+
+function fmt(v, dg) { return v == null ? '—' : Number(v).toFixed(dg); }
+function seg(id, items, cur, set) {
+  document.getElementById(id).innerHTML = items.map(([v, l]) => `<button data-v="${v}" class="${String(v) === String(cur) ? 'on' : ''}">${l}</button>`).join('');
+  document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { set(b.dataset.v); render(); });
+}
+function items() {
+  const out = [];
+  for (const r of (data.board.rows || [])) {
+    if (cls !== 'all' && r.class !== cls) continue;
+    const x = r.tfs[tf]; if (!x) continue;
+    for (const o of x.obs) {
+      if (fvgOnly && !o.fvg) continue;
+      if (dir !== 'all' && o.dir !== dir) continue;
+      out.push({ r, x, o });
+    }
+  }
+  return out;
+}
+function sweptToday(r, o) {
+  const s = (data.sweeps[r.symbol] || {}).sides || {};
+  return s[o.dir === 'bullish' ? 'low' : 'high'] === 'swept';
+}
+function row({ r, x, o }) {
+  const dg = r.digits, bull = o.dir === 'bullish';
+  const sw = data.sweeps[r.symbol] || {};
+  const agree = st => st === o.dir ? '<span class="bull">✓</span>' : '';
+  const tgt = o.liq != null ? `${fmt(o.liq, dg)} <span class="muted">${o.liq_rr}R</span>` : '<span class="muted">—</span>';
+  const on = selected && selected.sym === r.symbol && selected.t === o.t;
+  return `<tr data-sym="${esc(r.symbol)}" data-t="${esc(o.t)}" class="${on ? 'sel' : ''}">
+    <td><b>${esc(r.symbol)}</b> <span class="tiny muted">${esc(r.class)}</span></td>
+    <td>${dirTag(o.dir)}</td>
+    <td class="mono small">${fmt(o.zone[0], dg)} – ${fmt(o.zone[1], dg)}${o.fvg ? `<div class="tiny muted">FVG ${fmt(o.fvg[0], dg)} – ${fmt(o.fvg[1], dg)}</div>` : '<div class="tiny muted">no FVG</div>'}</td>
+    <td class="mono small">${fmt(o.entry, dg)}</td><td class="mono small">${fmt(o.stop, dg)}<div class="tiny muted">${o.risk_pips} ${esc(r.unit)}</div></td>
+    <td class="mono small">${tgt}<div class="tiny muted">2R ${fmt(o.t2r, dg)}</div></td>
+    <td class="small">${o.in_zone ? '<span class="warn">in zone</span>' : `${o.dist_atr} ATR`}</td>
+    <td class="small">${esc(nyShort(o.valid_t))}</td>
+    <td class="small">${o.pd_sweep ? '<span class="bull">✓ PD sweep</span>' : ''}${sweptToday(r, o) ? `<div><span class="chip">${bull ? 'PDL' : 'PDH'} swept today</span></div>` : ''}</td>
+    <td>${pill(sw.d1)} ${agree(sw.d1)}</td><td>${pill(sw.h4)} ${agree(sw.h4)}</td></tr>`;
+}
+const HEAD = '<tr><th>Market</th><th>Side</th><th>Zone</th><th>Entry</th><th>Stop</th><th>Target (liquidity)</th><th>Distance</th><th>Valid since (NY)</th><th>Confluence</th><th>D1</th><th>H4</th></tr>';
+
+function render() {
+  document.getElementById('hist').textContent = HIST;
+  seg('f-tf', [['h1', '1H'], ['h4', '4H']], tf, v => { tf = v; });
+  seg('f-fvg', [['1', 'With FVG'], ['0', 'All OBs']], fvgOnly ? 1 : 0, v => { fvgOnly = v === '1'; });
+  seg('f-dir', [['all', 'Both sides'], ['bullish', 'Bullish'], ['bearish', 'Bearish']], dir, v => { dir = v; });
+  seg('f-class', CLASSES.map(c => [c, c === 'all' ? 'All markets' : c.toUpperCase()]), cls, v => { cls = v; });
+  const all = items();
+  const score = it => (sweptToday(it.r, it.o) ? 0 : 1) + (it.o.pd_sweep ? 0 : 0.5);
+  const zone = all.filter(it => it.o.in_zone).sort((a, b) => score(a) - score(b));
+  const ready = all.filter(it => !it.o.in_zone).sort((a, b) => score(a) - score(b) || a.o.dist_atr - b.o.dist_atr);
+  const mk = a => new Set(a.map(it => it.r.symbol)).size;
+  document.getElementById('zone-sub').textContent = `${zone.length} on ${mk(zone)} markets` + (data.board.t ? ` · updated ${nyShort(data.board.t)} NY` : '');
+  document.getElementById('ready-sub').textContent = `${ready.length} on ${mk(ready)} markets · nearest 3 per side per market · PD-sweep confluence first`;
+  document.getElementById('zone').innerHTML = HEAD + (zone.length ? zone.map(row).join('') : '<tr><td colspan="11" class="muted">Price is not inside any order block right now.</td></tr>');
+  document.getElementById('ready').innerHTML = HEAD + (ready.length ? ready.map(row).join('') : '<tr><td colspan="11" class="muted">No ready order block.</td></tr>');
+  document.querySelectorAll('tr[data-sym]').forEach(tr => tr.onclick = () => {
+    selected = { sym: tr.dataset.sym, t: tr.dataset.t };
+    history.replaceState(null, '', `?tf=${tf}&sym=${encodeURIComponent(selected.sym)}&t=${encodeURIComponent(selected.t)}`);
+    render(); showDetail(true);
+  });
+}
+
+async function showDetail(scroll) {
+  if (!selected) return;
+  const r = (data.board.rows || []).find(x => x.symbol === selected.sym); if (!r) return;
+  const o = (r.tfs[tf] || { obs: [] }).obs.find(x => x.t === selected.t); if (!o) return;
+  const dg = r.digits;
+  document.getElementById('detail').style.display = '';
+  if (scroll) document.getElementById('detail').scrollIntoView({ behavior: 'smooth' });
+  document.getElementById('d-title').innerHTML = `${esc(r.symbol)} ${dirTag(o.dir)} <span class="small muted">${tf.toUpperCase()} order block ${esc(nyShort(o.t))} NY</span>`;
+  document.getElementById('d-sub').textContent = `zone ${fmt(o.zone[0], dg)} – ${fmt(o.zone[1], dg)} · ${o.fvg ? 'with FVG' : 'no FVG'} · ${o.state}`;
+  if (chart) chart.chart.remove();
+  chart = makeChart(document.getElementById('chart'), dg);
+  const bars = await api(`/api/bars/${encodeURIComponent(r.symbol)}/${tf}?n=300`);
+  chart.series.setData(bars);
+  zone(chart, o.zone[0], o.zone[1], '#9b7bff', 'OB');
+  if (o.fvg) zone(chart, o.fvg[0], o.fvg[1], '#5aa9ff', 'FVG');
+  hline(chart, o.entry, '#f5b84a', 'entry', 0, 2);
+  hline(chart, o.stop, '#ff5d6c', 'stop', 0, 2);
+  if (o.liq != null) hline(chart, o.liq, '#22c39a', 'liquidity', 2);
+  hline(chart, o.t2r, '#22c39a', '2R', 1);
+  addMarker(chart, bars, o.t, { position: o.dir === 'bullish' ? 'belowBar' : 'aboveBar', color: '#9b7bff', shape: o.dir === 'bullish' ? 'arrowUp' : 'arrowDown', text: 'OB' });
+  const t0 = Math.floor(new Date(o.t).getTime() / 1000), sec = tf === 'h1' ? 3600 : 14400;
+  chart.chart.timeScale().setVisibleRange({ from: t0 - 40 * sec, to: bars.length ? bars[bars.length - 1].time : t0 + 40 * sec });
+}
+
+async function load() { data = await api('/api/obs'); setUnread(data.unread); setHealth(data.health); render(); }
+load().then(() => showDetail(false)); setInterval(load, 60000);
+</script>
+</body></html>

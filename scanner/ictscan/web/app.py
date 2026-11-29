@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 
 from ..config import (ALERT_SETUPS, DASH_PASSWORD, DASH_USER, DASHBOARD_SETUPS, DASHBOARD_SYMBOLS, DATA_SOURCE, DRAW_BRIDGE,
-                      DRAW_ORIGINS, FEED_TOKEN, M4H_ALERT, M4H_SYMBOLS, SHOW_GRADES, SYMBOLS, TIMEFRAMES, WINDOW)
+                      DRAW_ORIGINS, FEED_TOKEN, M4H_SYMBOLS, SHOW_GRADES, SYMBOLS, TIMEFRAMES, WINDOW)
 from ..engine.core import TF_SECONDS, make_bars
 from ..engine.cycles import KIND_TF, chart_cycles
 
@@ -20,8 +20,8 @@ STATIC = Path(__file__).parent / "static"
 ACTIVE = ("watch", "armed", "limit", "triggered")
 DASH_SYMS = tuple(s for s in (DASHBOARD_SYMBOLS or SYMBOLS) if s in SYMBOLS)
 FILT = {"grades": SHOW_GRADES, "symbols": DASHBOARD_SYMBOLS, "kinds": DASHBOARD_SETUPS}
-# Notifications: the dashboard filter plus the 4H manipulation scanner (its own page, all markets).
-NFILT = {**FILT, "also": ("%-M4H-%",)}
+# Notifications: the dashboard filter plus the previous-day sweep scanner (its own page, all markets).
+NFILT = {**FILT, "also": ("%-PDS-%",)}
 
 
 def _authorised(header):
@@ -170,26 +170,34 @@ def create_app(store, scanner=None):
 
     @app.get("/m4h")
     def m4h_page():
-        return page("m4h.html")
+        return RedirectResponse("/sweeps")  # the 4H scan page was replaced by the sweep scanner (2026-11-29)
 
-    @app.get("/api/m4h")
-    def m4h_api(days: float = 3):
-        """4H manipulation scanner: market board, candles of the last `days`, live record (30 days) and the backtest."""
-        since = (datetime.now(timezone.utc) - timedelta(days=max(0.5, min(days, 30)))).isoformat()
-        month = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-        recs = store.setups(kinds=["M4H"], limit=3000)
+    @app.get("/sweeps")
+    def sweeps_page():
+        return page("sweeps.html")
+
+    @app.get("/obs")
+    def obs_page():
+        return page("obs.html")
+
+    @app.get("/api/obs")
+    def obs_api():
+        """Order blocks tab: per market the H1/H4 order blocks price is in and the nearest fresh ones, plus each market's
+        previous-day sweep state (from the sweep scanner) for confluence."""
+        sweeps = {r["symbol"]: {"d1": r["d1"], "h4": r["h4"], "sides": {k: v["state"] for k, v in r["sides"].items()}}
+                  for r in (store.get_meta("pds_board") or {}).get("rows", [])}
         return {"unread": store.unread_count(**NFILT), "health": store.get_meta("health"),
-                "board": store.get_meta("m4h_board") or {}, "alert_rule": M4H_ALERT,
-                "setups": [m4h_brief(s) for s in recs if s["key_t"] >= since],
-                "record": m4h_record([s for s in recs if s["key_t"] >= month]),
-                "backtest": store.get_meta("backtest:m4h")}
+                "board": store.get_meta("ob_board") or {}, "sweeps": sweeps}
 
-    @app.get("/api/m4h/setup/{sid}")
-    def m4h_setup(sid: str):
-        s = store.setup(sid)
-        if not s or s.get("setup") != "M4H":
-            raise HTTPException(404, "unknown setup")
-        return s
+    @app.get("/api/sweeps")
+    def sweeps_api():
+        """Previous-day sweep scanner: every market's row (the page lists those swept now) and today's sweep log."""
+        board = store.get_meta("pds_board") or {}
+        day = board.get("day_start") or ""
+        today = [s for s in store.setups(kinds=["PDS"], limit=400) if s["key_t"] >= day]
+        return {"unread": store.unread_count(**NFILT), "health": store.get_meta("health"), "board": board,
+                "log": [{"id": s["id"], "symbol": s["symbol"], "dir": s["dir"], "name": s["name"], "stage": s["stage"],
+                         "timeline": s["timeline"], "score": s["score"]} for s in today]}
 
     @app.get("/api/swing")
     def swing():
@@ -388,33 +396,6 @@ def create_app(store, scanner=None):
         return {"ok": True}
 
     return app
-
-
-def m4h_brief(s):
-    m = s["m4h"]
-    return {"id": s["id"], "symbol": s["symbol"], "dir": s["dir"], "stage": s["stage"], "key_t": s["key_t"],
-            "conf_t": m["conf_t"], "session": m["session"], "bias": m["bias"], "momentum": m["momentum"],
-            "alert": m["alert"], "class": m["class"], "digits": m["digits"], "C": m["C"], "hod_held": m["hod_held"],
-            "plans": [{"id": p["id"], "entry": p["entry"], "stop": p["stop"],
-                       "trades": [{k: t[k] for k in ("target", "tp", "rr", "outcome", "R")} for t in p["trades"]]}
-                      for p in m["plans"]]}
-
-
-def m4h_record(recs):
-    """Closed simulated trades of stored M4H candles per entry × target, for all candles and for pop-up ones."""
-    out = {}
-    for scope in ("all", "alerts"):
-        groups = {}
-        for s in recs:
-            if scope == "alerts" and not s["m4h"]["alert"]:
-                continue
-            for p in s["m4h"]["plans"]:
-                for t in p["trades"]:
-                    if t.get("R") is not None:
-                        groups.setdefault(f"{p['id']} {t['target']}", []).append(t["R"])
-        out[scope] = {k: {"trades": len(v), "wins": sum(r > 0 for r in v), "total_r": round(sum(v), 1),
-                          "avg_r": round(sum(v) / len(v), 3)} for k, v in sorted(groups.items())}
-    return out
 
 
 def mode_of(s):

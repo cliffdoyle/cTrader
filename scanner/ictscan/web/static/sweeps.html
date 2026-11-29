@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ICT Scanner — Previous day sweeps</title><link rel="stylesheet" href="/static/style.css">
+<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script></head>
+<body>
+<main>
+  <div class="pds-note"><b>Markets that swept the previous day's high or low today.</b> Listed while price traded through the
+    previous day high (low) and the latest 1H candle closed back inside the previous day's range. A sweep is where to look,
+    not an entry — <span id="hist"></span></div>
+
+  <div id="detail" style="display:none">
+    <div class="section-head"><h2 id="d-title"></h2><span class="count" id="d-sub"></span></div>
+    <div class="panel"><div id="chart" class="chart"></div></div>
+    <div class="panel small" id="d-checks"></div>
+  </div>
+
+  <div class="section-head"><h2>Swept now</h2><span class="count" id="sub"></span></div>
+  <div class="pds-bar"><div class="tabs seg" id="f-class"></div></div>
+  <div class="panel"><table class="matrix" id="list"></table></div>
+  <p class="small muted" id="others"></p>
+
+  <div class="section-head"><h2>Today's sweep log</h2><span class="count" id="log-sub"></span></div>
+  <div class="panel"><table id="log"></table></div>
+
+  <footer class="note">Trading day 17:00 → 17:00 New York (Pepperstone's daily candle; Monday compares with Friday). Previous day
+    high/low = that daily candle. Taken = a 5-minute candle traded through it today. Swept = a 1H candle closed back inside
+    afterwards; a pop-up comes once per market and side per day. When a later 1H candle closes back beyond the level the market
+    leaves the list ("accepted"). D1/H4 = market structure; ✓ when it points the same way as the sweep (high swept → bearish).
+    46 markets, checked every 5 minutes. Not trading advice; the scanner never places orders.</footer>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/chart.js"></script>
+<script>
+startShell();
+const CLASSES = ['all', 'fx', 'index', 'metal', 'energy', 'crypto'];
+const HIST = 'in the past year (46 markets, 10,868 sweeps confirmed this way) price went back through the sweep extreme before reaching the previous day\'s midpoint 54% of the time; the midpoint came first 31%.';
+let data = null, cls = 'all', selected = new URLSearchParams(location.search).get('sym'), chart = null;
+
+function fmt(v, dg) { return v == null ? '—' : Number(v).toFixed(dg); }
+function t(v) { return v ? nyShort(v).split(', ').pop() : '—'; }
+function agree(ok, state) { return `${pill(state)} ${ok ? '<span class="bull">✓</span>' : ''}`; }
+function rows() {
+  const out = [];
+  for (const r of (data.board.rows || [])) for (const [side, s] of Object.entries(r.sides)) out.push({ r, side, s });
+  return out;
+}
+function render() {
+  document.getElementById('hist').textContent = HIST;
+  document.getElementById('f-class').innerHTML = CLASSES.map(c => `<button data-v="${c}" class="${c === cls ? 'on' : ''}">${c === 'all' ? 'All markets' : c.toUpperCase()}</button>`).join('');
+  document.querySelectorAll('#f-class button').forEach(b => b.onclick = () => { cls = b.dataset.v; render(); });
+  const all = rows();
+  const swept = all.filter(x => x.s.state === 'swept' && (cls === 'all' || x.r.class === cls))
+    .sort((a, b) => (b.s.confirmed_t || '').localeCompare(a.s.confirmed_t || ''));
+  const n = (data.board.rows || []).length;
+  const nmk = new Set(swept.map(x => x.r.symbol)).size;
+  document.getElementById('sub').textContent = `${swept.length} sweep${swept.length === 1 ? '' : 's'} on ${nmk} of ${n} markets` + (data.board.t ? ` · updated ${t(data.board.t)} NY` : '');
+  const head = `<tr><th>Market</th><th>Swept</th><th>Level</th><th>Went through by</th><th>Taken</th><th>1H back inside</th><th>Price now</th><th>Midpoint</th><th>D1</th><th>H4</th></tr>`;
+  document.getElementById('list').innerHTML = head + (swept.length ? swept.map(({ r, side, s }) => {
+    const hi = side === 'high', dg = r.digits;
+    return `<tr data-row="${esc(r.symbol)}" class="${r.symbol === selected ? 'sel' : ''}">
+      <td><b>${esc(r.symbol)}</b> <span class="tiny muted">${esc(r.class)}</span></td>
+      <td><span class="dirtag ${hi ? 'sell' : 'buy'}">${hi ? '▲ PDH swept' : '▼ PDL swept'}</span></td>
+      <td class="mono small">${fmt(s.level, dg)}</td>
+      <td class="small">${s.beyond_pips} ${esc(r.unit)} <span class="muted">(${s.beyond_pct ?? '—'}% of range)</span><div class="tiny muted">extreme ${fmt(s.extreme, dg)}</div></td>
+      <td class="small">${t(s.taken_t)} <span class="muted">${esc(s.session)}</span></td>
+      <td class="small">${t(s.confirmed_t)}</td>
+      <td class="mono small">${fmt(r.price, dg)}</td>
+      <td class="mono small">${fmt(r.mid, dg)}</td>
+      <td>${agree(s.d1_agrees, r.d1)}</td><td>${agree(s.h4_agrees, r.h4)}</td></tr>`;
+  }).join('') : `<tr><td colspan="10" class="muted">No market has swept the previous day's high or low with a 1H close back inside yet today.</td></tr>`);
+  document.querySelectorAll('#list tr[data-row]').forEach(tr => tr.onclick = () => { selected = tr.dataset.row; history.replaceState(null, '', '?sym=' + encodeURIComponent(selected)); render(); showDetail(true); });
+  const taken = all.filter(x => x.s.state === 'taken').map(x => `${x.r.symbol} ${x.side === 'high' ? 'PDH' : 'PDL'}`);
+  const acc = all.filter(x => x.s.state === 'accepted').map(x => `${x.r.symbol} ${x.side === 'high' ? 'PDH' : 'PDL'}`);
+  document.getElementById('others').innerHTML = (taken.length ? `<b>Traded through, no 1H close back inside yet:</b> ${esc(taken.join(', '))}. ` : '') +
+    (acc.length ? `<b>Swept earlier, then closed back beyond (accepted):</b> ${esc(acc.join(', '))}.` : '');
+  const ev = [];
+  (data.log || []).forEach(s => s.timeline.forEach(e => ev.push({ s, e })));
+  ev.sort((a, b) => b.e.t.localeCompare(a.e.t));
+  document.getElementById('log-sub').textContent = `${ev.length} events`;
+  document.getElementById('log').innerHTML = `<tr><th>Time (NY)</th><th>Market</th><th>Event</th><th>Detail</th></tr>` + (ev.length ? ev.map(({ s, e }) =>
+    `<tr><td class="small">${t(e.t)}</td><td><b>${esc(s.symbol)}</b></td><td>${stage(e.stage)}</td><td class="small">${esc(e.note)}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="muted">No sweep yet today.</td></tr>');
+}
+
+async function showDetail(scroll) {
+  const r = (data.board.rows || []).find(x => x.symbol === selected);
+  if (!r) return;
+  const dg = r.digits;
+  document.getElementById('detail').style.display = '';
+  if (scroll) document.getElementById('detail').scrollIntoView({ behavior: 'smooth' });
+  document.getElementById('d-title').innerHTML = `${esc(r.symbol)} <span class="small muted">previous day ${fmt(r.pdl, dg)} – ${fmt(r.pdh, dg)}</span>`;
+  document.getElementById('d-sub').textContent = `D1 ${r.d1 || '—'} · H4 ${r.h4 || '—'} · price ${fmt(r.price, dg)}`;
+  document.getElementById('d-checks').innerHTML = Object.entries(r.sides).map(([side, s]) =>
+    `<div><b>${side === 'high' ? 'Previous day high' : 'Previous day low'} ${fmt(s.level, dg)}</b>: ${esc(s.state)} — taken ${t(s.taken_t)} NY (${esc(s.session)}),
+     extreme ${fmt(s.extreme, dg)} (${s.beyond_pips} ${esc(r.unit)} through)${s.confirmed_t ? `, 1H back inside ${t(s.confirmed_t)} NY` : ''}</div>`).join('') || '<div class="muted">Neither level traded through today.</div>';
+  if (chart) chart.chart.remove();
+  chart = makeChart(document.getElementById('chart'), dg);
+  const bars = await api(`/api/bars/${encodeURIComponent(r.symbol)}/m5?n=600`);
+  chart.series.setData(bars);
+  hline(chart, r.pdh, '#ff5d6c', 'PDH', 0, 2);
+  hline(chart, r.pdl, '#22c39a', 'PDL', 0, 2);
+  hline(chart, r.mid, '#8a97a8', 'mid', 2);
+  for (const [side, s] of Object.entries(r.sides)) {
+    hline(chart, s.extreme, '#f5b84a', side === 'high' ? 'sweep high' : 'sweep low', 1);
+    addMarker(chart, bars, s.taken_t, { position: side === 'high' ? 'aboveBar' : 'belowBar', color: '#f5b84a', shape: side === 'high' ? 'arrowDown' : 'arrowUp', text: 'taken' });
+  }
+  const t0 = Math.floor(new Date(r.day_start).getTime() / 1000);
+  chart.chart.timeScale().setVisibleRange({ from: t0 - 6 * 3600, to: bars.length ? bars[bars.length - 1].time : t0 + 86400 });
+}
+
+async function load() {
+  data = await api('/api/sweeps');
+  setUnread(data.unread); setHealth(data.health); render();
+}
+load().then(() => showDetail(false)); setInterval(load, 60000);
+</script>
+</body></html>

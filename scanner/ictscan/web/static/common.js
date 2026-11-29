@@ -21,6 +21,7 @@ async function api(path, opts) { const r = await fetch(path, opts); if (!r.ok) t
 function noteHref(sid) {
   sid = String(sid || '');
   if (sid.startsWith('WEEKLY-')) return '/weekly?week=' + encodeURIComponent(sid.slice(-10));
+  if (sid.includes('-PDS-')) return '/sweeps?sym=' + encodeURIComponent(sid.split('-')[0]);
   return (sid.includes('-M4H-') ? '/m4h?id=' : '/setup/') + encodeURIComponent(sid);
 }
 
@@ -29,7 +30,7 @@ function renderHeader() {
   const here = location.pathname;
   const link = (href, label) => `<a href="${href}" class="${here === href ? 'on' : ''}">${label}</a>`;
   h.innerHTML = `<a class="brand" href="/"><span class="logo">◆</span><span>ICT Scanner<small>Market maker models · US indices</small></span></a>
-    <nav>${link('/', 'Overview')}${link('/cycles', 'Time cycles')}${link('/swing', 'Swing')}${link('/weekly', 'Weekly')}${link('/m4h', '4H scan')}${NAV.map(s => link(`/symbol/${s}`, s)).join('')}</nav>
+    <nav>${link('/', 'Overview')}${link('/cycles', 'Time cycles')}${link('/swing', 'Swing')}${link('/weekly', 'Weekly')}${link('/sweeps', 'PD sweeps')}${link('/obs', 'Order blocks')}${NAV.map(s => link(`/symbol/${s}`, s)).join('')}</nav>
     <span class="spacer"></span>
     <span id="live-badge" class="livebadge off" title="Prices stream every second from Pepperstone while the market is open">…</span>
     <span id="health" class="small muted"></span>
