@@ -13,11 +13,17 @@ G_SMT = "SMT"
 G_LOOK = "Look"
 
 showSess = input.bool(true, "Session boxes", group = G_SESS)
-sAsia = input.bool(true, "Asia", group = G_SESS)
-sLondon = input.bool(true, "London", group = G_SESS)
-sNY = input.bool(false, "New York AM", group = G_SESS)
-sessDays = input.int(1, "Days", minval = 1, maxval = 60, group = G_SESS, tooltip = "Trading days of session boxes (1-60). The latest day also gets open/close ticks and dotted high/low lines that stop where price swept them. Boxes come from this chart's candles, so they only reach as far back as the chart has loaded (on a free plan about 18 days on 5m, about 50 days on 15m).")
-sessStyle = input.string("Kill zones", "Asia window", options = ["Kill zones", "Continuous"], group = G_SESS, tooltip = "Kill zones: Asia 20:00-00:00 and London 02:00-05:00 NY. Continuous: Asia 20:00-02:00 runs straight into London.")
+sAsia = input.bool(true, "Asia", inline = "sa", group = G_SESS)
+tAsia = input.session("2000-0000", "", inline = "sa", group = G_SESS, tooltip = "Session times are New York time (ICT kill zones by default). A start from 17:00 on belongs to the next trading day (Asia 20:00 is the evening before). Asia 20:00-02:00 runs it straight into London.")
+sLondon = input.bool(true, "London", inline = "sl", group = G_SESS)
+tLondon = input.session("0200-0500", "", inline = "sl", group = G_SESS)
+sNY = input.bool(true, "New York AM", inline = "sn", group = G_SESS)
+tNY = input.session("0730-1130", "", inline = "sn", group = G_SESS, tooltip = "07:30-11:30 = the last 1-minute candle starts at 11:29.")
+sPM = input.bool(true, "New York PM", inline = "sp", group = G_SESS)
+tPM = input.session("1330-1600", "", inline = "sp", group = G_SESS)
+sessDays = input.int(1, "Days with labels", minval = 1, maxval = 60, group = G_SESS, tooltip = "Trading days of session boxes with high / low labels (1-60). The latest day also gets open/close ticks and dotted high/low lines that stop where price swept them.")
+histIn = input.string("Off", "History (plain boxes)", options = ["Off", "1 month", "3 months", "6 months", "1 year"], group = G_SESS, tooltip = "Older sessions as plain boxes (no labels) back to this far. TradingView allows 500 boxes per indicator, so about 110 trading days (5 months) fit with all four sessions on, or a year with two; older sessions in the period are still shaded (setting below). Boxes come from this chart's candles: for 6 months or a year use the 1H chart (a free plan loads about 18 days on 5m, 50 on 15m, 10 months on 1H).")
+histShade = input.bool(true, "Shade session times in the history", group = G_SESS, tooltip = "Light background band during each session for the whole History period (no limit, so it also covers sessions beyond the 500-box limit).")
 
 showBoxes = input.bool(true, "90-minute boxes (latest day)", group = G_LVL)
 showLevels = input.bool(true, "Key levels: PW / PD / session highs-lows / midnight open", group = G_LVL)
@@ -76,6 +82,7 @@ COL_PW = #B388FF
 COL_ASIA_LV = #FFD600
 COL_LON_LV = #00E5FF
 COL_NY_LV = #FF9100
+COL_PM_LV = #FF5FA2
 COL_OPEN = #9E9E9E
 PANEL_POS = panelIn == "Bottom right" ? position.bottom_right : panelIn == "Top left" ? position.top_left : panelIn == "Bottom left" ? position.bottom_left : position.top_right
 
@@ -83,7 +90,7 @@ PANEL_POS = panelIn == "Bottom right" ? position.bottom_right : panelIn == "Top 
 tfSec = timeframe.in_seconds()
 tier = not fitTf ? 0 : tfSec <= 300 ? 1 : tfSec <= 1800 ? 2 : tfSec <= 3600 ? 3 : tfSec <= 14400 ? 4 : 5
 fits(int maxTier) => tier == 0 or tier <= maxTier
-doSess = showSess and fits(3) and tfSec <= 3600 and (sAsia or sLondon or sNY)
+doSess = showSess and fits(3) and tfSec <= 3600 and (sAsia or sLondon or sNY or sPM)
 doBoxes = showBoxes and fits(2) and tfSec <= 1800
 doLevels = showLevels and fits(5)
 doCyc = showCyc and fits(5)
@@ -355,15 +362,29 @@ method upd(Rec r) =>
         r.loT := time
     r.c := close
 
-sessColor(int w) => w == 0 ? #4F8DFF : w == 1 ? #FF8A3D : #2EC27E
-sessName(int w) => w == 0 ? "ASIA" : w == 1 ? "LONDON" : "NEW YORK"
-sessOn(int w) => w == 0 ? sAsia : w == 1 ? sLondon : sNY
+sessColor(int w) => w == 0 ? #4F8DFF : w == 1 ? #FF8A3D : w == 2 ? #2EC27E : #FF5FA2
+sessName(int w) => w == 0 ? "ASIA" : w == 1 ? "LONDON" : w == 2 ? "NY AM" : "NY PM"
+sessOn(int w) => w == 0 ? sAsia : w == 1 ? sLondon : w == 2 ? sNY : sPM
 winColor(int i) => i == 0 ? #9B7BFF : i == 1 ? #F5B84A : i == 2 ? #2BD4A4 : i == 3 ? #8A97A8 : i == 4 ? #5AA9FF : #FF7A9A
 
+// session window w (0 Asia, 1 London, 2 NY AM, 3 NY PM) from its "HHMM-HHMM" input; a time from 17:00 on falls on the
+// evening before the trading day td
+sessMin(string s, bool isEnd) => str.tonumber(str.substring(s, isEnd ? 5 : 0, isEnd ? 7 : 2)) * 60 + str.tonumber(str.substring(s, isEnd ? 7 : 2, isEnd ? 9 : 4))
+S0A = sessMin(tAsia, false)
+S1A = sessMin(tAsia, true)
+S0L = sessMin(tLondon, false)
+S1L = sessMin(tLondon, true)
+S0N = sessMin(tNY, false)
+S1N = sessMin(tNY, true)
+S0P = sessMin(tPM, false)
+S1P = sessMin(tPM, true)
+sessAt(int td, float m) =>
+    int mm = int(m)
+    dayAt(td, mm >= 17 * 60 ? -1 : 0, int(mm / 60), mm % 60)
 sessBounds(int w, int td) =>
-    int a = w == 0 ? dayAt(td, -1, 20, 0) : w == 1 ? dayAt(td, 0, 2, 0) : dayAt(td, 0, 9, 30)
-    int b = w == 0 ? (sessStyle == "Continuous" ? dayAt(td, 0, 2, 0) : td) : w == 1 ? dayAt(td, 0, 5, 0) : dayAt(td, 0, 11, 30)
-    [a, b]
+    int a = sessAt(td, w == 0 ? S0A : w == 1 ? S0L : w == 2 ? S0N : S0P)
+    int b = sessAt(td, w == 0 ? S1A : w == 1 ? S1L : w == 2 ? S1N : S1P)
+    [a, b <= a ? b + DAY : b]
 
 // Session SMT inputs per index and session (NS values), built on 5m bars of the current trading day:
 // [session high, low, end, trading day, time its high was first taken after the end, same for the low,
@@ -483,16 +504,19 @@ eng5() =>
     r
 
 var array<Rec> sessRecs = array.new<Rec>()
-var array<Rec> lastByW = array.new<Rec>(3)
+var array<Rec> lastByW = array.new<Rec>(4)
 var array<Rec> winRecs = array.new<Rec>()
 var float midO = na
 var int midTd = na
 
 int tdBar = tradingDay(time)
 int barMs = tfSec * 1000
+// History period in calendar days and the session records kept for it (4 per trading day)
+HIST_DAYS = histIn == "1 month" ? 31 : histIn == "3 months" ? 92 : histIn == "6 months" ? 183 : histIn == "1 year" ? 366 : 0
+REC_CAP = (math.max(sessDays, int(HIST_DAYS * 5 / 7)) + 3) * 4
 
 if tfSec <= 3600
-    for w = 0 to 2
+    for w = 0 to 3
         [wa, wb] = sessBounds(w, tdBar)
         if time < wb and time + barMs > wa
             Rec cur = array.get(lastByW, w)
@@ -500,19 +524,35 @@ if tfSec <= 3600
                 cur := Rec.new(w, tdBar, wa, wb, high, low, time, time, open, close)
                 array.push(sessRecs, cur)
                 array.set(lastByW, w, cur)
-                if array.size(sessRecs) > (sessDays + 1) * 3
+                if array.size(sessRecs) > REC_CAP
                     array.shift(sessRecs)
             else
                 cur.upd()
-    for r in sessRecs
-        if time >= r.t1
-            if na(r.tkH) and high > r.hi
-                r.tkH := time
-            if na(r.tkL) and low < r.lo
-                r.tkL := time
+    // swept times are only shown for the latest days: scan back from the newest record, stop after ~4 calendar days
+    int nRec = array.size(sessRecs)
+    if nRec > 0
+        for j = nRec - 1 to 0
+            Rec r = array.get(sessRecs, j)
+            if r.td < tdBar - 4 * DAY
+                break
+            if time >= r.t1
+                if na(r.tkH) and high > r.hi
+                    r.tkH := time
+                if na(r.tkL) and low < r.lo
+                    r.tkL := time
     if time >= tdBar and time - tdBar < 30 * MINUTE and (na(midTd) or midTd != tdBar)
         midO := open
         midTd := tdBar
+
+// History shading: light band during each enabled session for the whole History period (no object limit)
+color shadeCol = na
+if doSess and histShade and HIST_DAYS > 0 and time >= timenow - HIST_DAYS * DAY
+    for w = 0 to 3
+        if sessOn(w) and na(shadeCol)
+            [sa, sb] = sessBounds(w, tdBar)
+            if time < sb and time + barMs > sa
+                shadeCol := color.new(sessColor(w), 94)
+bgcolor(shadeCol, title = "Session shading")
 
 if tfSec <= 1800
     int nyMin = hour(time, NYZ) * 60 + minute(time, NYZ)
@@ -582,7 +622,7 @@ sessTakenOnChart(int w, int td, bool isHigh) =>
 // ───────────────────────────── Levels (draw_levels.plan_levels)
 allowTag(string tag) =>
     bool tierOk = tier == 4 ? (tag == "PW" or tag == "PD") : tier == 5 ? tag == "PW" : true
-    bool boxed = doSess and ((tag == "Asia" and sAsia) or (tag == "London" and sLondon) or (tag == "NY AM" and sNY))
+    bool boxed = doSess and ((tag == "Asia" and sAsia) or (tag == "London" and sLondon) or (tag == "NY AM" and sNY) or (tag == "NY PM" and sPM))
     tierOk and not boxed and not (tag == "open" and opensOn and oMid)
 
 lvl(string name, string tag, bool isHigh, float price, int formed, int taken, color c, int lastT, float pad) =>
@@ -1182,54 +1222,64 @@ if barstate.islast
                             if not (pdHideSwept and not na(tkL))
                                 histLvl(dn + " L", false, array.get(dHist, b + 2), math.max(int(array.get(dHist, b + 3)), firstT), tkL, hc, lastT, lpad)
         for r in sessRecs
-            string tag = r.w == 0 ? "Asia" : r.w == 1 ? "London" : "NY AM"
+            string tag = r.w == 0 ? "Asia" : r.w == 1 ? "London" : r.w == 2 ? "NY AM" : "NY PM"
             if r.td == tdNow and allowTag(tag)
                 bool formingL = nowT < r.t1
-                color lc = r.w == 0 ? COL_ASIA_LV : r.w == 1 ? COL_LON_LV : COL_NY_LV
+                color lc = r.w == 0 ? COL_ASIA_LV : r.w == 1 ? COL_LON_LV : r.w == 2 ? COL_NY_LV : COL_PM_LV
                 lvl(tag + " H", tag, true, r.hi, r.hiT, formingL ? na : r.tkH, lc, lastT, lpad)
                 lvl(tag + " L", tag, false, r.lo, r.loT, formingL ? na : r.tkL, lc, lastT, lpad)
         if allowTag("open") and not na(midO) and midTd == tdNow and nowT > tdNow
             ln(tdNow, midO, lastT, midO, COL_OPEN, 1, line.style_dotted, true)
             txt(tdNow, midO - lpad, "Midnight open " + fmt(midO), COL_OPEN, "below", false)
 
-    // session boxes of the last `sessDays` trading days
+    // session boxes, newest first: the last `sessDays` trading days with labels, then (History) plain boxes back to the
+    // History start. Capped at 470 boxes so TradingView's 500-box limit never deletes the newest ones.
     if doSess
         float pad = atr * 0.03
         float rowGap = atr * 0.3
-        array<int> tds = array.new<int>()
-        if array.size(sessRecs) > 0
-            for j = array.size(sessRecs) - 1 to 0
+        int histStart = nowT - HIST_DAYS * DAY
+        int dIdx = -1
+        int lastTd = na
+        int nBox = 0
+        int nRec = array.size(sessRecs)
+        if nRec > 0
+            for j = nRec - 1 to 0
                 Rec r = array.get(sessRecs, j)
-                if sessOn(r.w) and r.t0 < nowT and not array.includes(tds, r.td)
-                    array.push(tds, r.td)
-        int nd = math.min(sessDays, array.size(tds))
-        if nd > 0
-            for d = 0 to nd - 1
-                bool latest = d == 0
-                for r in sessRecs
-                    if r.td == array.get(tds, d) and sessOn(r.w)
-                        color base = sessColor(r.w)
-                        bool forming = nowT < r.t1
-                        bx(r.t0, r.hi, r.t1, r.lo, color.new(base, latest ? 40 : 60), color.new(base, latest ? 88 : 91), forming ? line.style_dashed : line.style_solid)
-                        string nh = ""
-                        string nl = ""
-                        string oc = ""
-                        if latest
-                            if not compact
-                                int tick = int((r.t1 - r.t0) * 0.16)
-                                ln(r.t0, r.o, r.t0 + tick, r.o, base, 3, line.style_solid, false)
-                                if not forming
-                                    ln(r.t1 - tick, r.c, r.t1, r.c, base, 3, line.style_solid, false)
-                                oc := "O " + fmt(r.o) + (forming ? "" : " → C " + fmt(r.c))
-                            if not forming
-                                nh := na(r.tkH) ? "" : "  · swept " + hm(r.tkH)
-                                nl := na(r.tkL) ? "" : "  · swept " + hm(r.tkL)
-                                ln(r.t1, r.hi, na(r.tkH) ? lastT : r.tkH, r.hi, color.new(base, 30), 1, line.style_dotted, false)
-                                ln(r.t1, r.lo, na(r.tkL) ? lastT : r.tkL, r.lo, color.new(base, 30), 1, line.style_dotted, false)
-                        float rowOff = (r.w % 2) * rowGap
-                        color tc = latest ? base : color.new(base, 30)
-                        txt(r.t0, r.hi + pad + rowOff, sessName(r.w) + "  H " + fmt(r.hi) + nh, tc, "above", true)
-                        txt(r.t0, r.lo - pad - rowOff, "L " + fmt(r.lo) + nl + (oc != "" ? "   ·   " + oc : ""), tc, "below", false)
+                if not sessOn(r.w) or r.t0 >= nowT
+                    continue
+                if na(lastTd) or r.td != lastTd
+                    dIdx += 1
+                    lastTd := r.td
+                bool detail = dIdx < sessDays
+                if not detail and (HIST_DAYS == 0 or r.t0 < histStart or nBox >= 470)
+                    break
+                nBox += 1
+                color base = sessColor(r.w)
+                bool forming = nowT < r.t1
+                if not detail
+                    bx(r.t0, r.hi, r.t1, r.lo, color.new(base, 65), color.new(base, 93), line.style_solid)
+                    continue
+                bool latest = dIdx == 0
+                bx(r.t0, r.hi, r.t1, r.lo, color.new(base, latest ? 40 : 60), color.new(base, latest ? 88 : 91), forming ? line.style_dashed : line.style_solid)
+                string nh = ""
+                string nl = ""
+                string oc = ""
+                if latest
+                    if not compact
+                        int tick = int((r.t1 - r.t0) * 0.16)
+                        ln(r.t0, r.o, r.t0 + tick, r.o, base, 3, line.style_solid, false)
+                        if not forming
+                            ln(r.t1 - tick, r.c, r.t1, r.c, base, 3, line.style_solid, false)
+                        oc := "O " + fmt(r.o) + (forming ? "" : " → C " + fmt(r.c))
+                    if not forming
+                        nh := na(r.tkH) ? "" : "  · swept " + hm(r.tkH)
+                        nl := na(r.tkL) ? "" : "  · swept " + hm(r.tkL)
+                        ln(r.t1, r.hi, na(r.tkH) ? lastT : r.tkH, r.hi, color.new(base, 30), 1, line.style_dotted, false)
+                        ln(r.t1, r.lo, na(r.tkL) ? lastT : r.tkL, r.lo, color.new(base, 30), 1, line.style_dotted, false)
+                float rowOff = (r.w % 2) * rowGap
+                color tc = latest ? base : color.new(base, 30)
+                txt(r.t0, r.hi + pad + rowOff, sessName(r.w) + "  H " + fmt(r.hi) + nh, tc, "above", true)
+                txt(r.t0, r.lo - pad - rowOff, "L " + fmt(r.lo) + nl + (oc != "" ? "   ·   " + oc : ""), tc, "below", false)
 
     // 90-minute windows of the latest day
     if doBoxes

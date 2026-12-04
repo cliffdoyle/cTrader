@@ -98,11 +98,20 @@ Differences from the cTrader / MT5 add-ons:
   2 × 5m ATR away from it, one index trading back through its open while another stays short = SMT (all below → bearish,
   all above → bullish), live on the candle, until every index has traded through. One alert per open, per direction, per
   day. Replay on the week to 13 Nov: W.O 5, 09:30 open 5, 00:00 open 26 SMT moments (the chart only shows the current one).
-- **How far back** ("Sessions → Days", 1–60; "Previous days' highs / lows: days back", 1–60): session boxes for up to
-  60 trading days (from this chart's candles, so limited by the history the chart has loaded: on the free plan roughly
-  18 days on 5m, 50 on 15m), and the high/low of each older trading day as thin date-labelled lines (from 1H data,
-  shown up to H4). By default only older highs/lows that are still untaken are drawn ("Older days: hide highs / lows
-  already taken"); untick it to see the swept ones as dotted lines ending where they were taken.
+- **Sessions (ICT kill zones, New York time, each editable in Settings → Sessions):** Asia 20:00–00:00, London
+  02:00–05:00, **New York AM 07:30–11:29** and **New York PM 13:30–16:00** (all four on by default). A start from 17:00
+  on belongs to the next trading day, so Asia 20:00 is the evening before; set Asia to 20:00–02:00 to run it straight into
+  London. The NY AM window is also the one the session SMT uses.
+- **How far back** ("Sessions → Days with labels", 1–60; "History": Off / 1 month / 3 months / 6 months / 1 year;
+  "Previous days' highs / lows: days back", 1–60): labelled session boxes for up to 60 trading days, then **History** adds
+  older sessions as plain boxes (no labels). TradingView allows 500 boxes per indicator, so the newest 470 sessions are
+  boxed (≈ 110 trading days with all four sessions on, about a year with two) and **"Shade session times in the history"**
+  adds a light background band in each session for the whole period (no limit). Boxes and bands come from this chart's
+  candles, so they reach only as far back as the chart has loaded: for 6 months or a year use the 1H chart (free plan
+  ≈ 18 days on 5m, 50 on 15m, 10 months on 1H; on 1H the NY AM box starts with the 07:00 candle). Older days' highs/lows
+  are thin date-labelled lines (from 1H data, shown up to H4). By default only older highs/lows that are still untaken
+  are drawn ("Older days: hide highs / lows already taken"); untick it to see the swept ones as dotted lines ending where
+  they were taken.
 - **Marker clutter** ("SMT markers shown", default **Latest only**; "Short marker text", default on): only the newest SMT
   marker stays on the chart (or the latest 3 / all), as a small see-through label such as "SMT ▼ W.O" so the candles
   behind it stay visible; hover it for the full text and NY time. The panel and alerts still use every SMT.
