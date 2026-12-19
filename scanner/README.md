@@ -73,6 +73,21 @@ midpoint 54 % of the time (midpoint first 31 %) — a place to look, not an entr
 It replaced (2026-11-29) the live 4H manipulation candle scan; `/m4h` now redirects here. The 4H research code stays:
 `engine/m4h.py` and `python -m ictscan.m4h_backtest [--anchor broker|tom]` on `hist-m4h.db` (no edge found).
 
+## PB theory tab (`/pb`)
+PB Trading's "PB Theory" (7 videos: FVGs, inverse FVGs, liquidity, A+ setups, conditions, react-don't-predict) on the
+46 markets. Zone = a 4H or 1H FVG (candle 1/3 wicks don't meet, middle candle in its direction, gap ≥ 0.1 ATR), valid
+until a candle of that timeframe closes through it. Retest = price back in the zone. Trigger = "tap a gap, inverse out of
+it": the 5m leg into the zone must leave 5m FVGs, and a 5m close beyond the highest (lowest) of them is the market entry;
+stop beyond the leg's wick + spread; targets 1R, 2R and the nearest untaken 1H swing (≥ 1R). Window 24 h (1H) / 48 h (4H)
+after the first retest. Engine `engine/pbtheory.py` (bullish code, bearish on mirrored prices; binary search over
+range-min tables for the first retest and the stop/target hits), board and records `engine/pbtheory_live.py`, computed in
+`Scanner.scan_pds` on the last 6500 5m candles (`PB_M5_WINDOW`), meta `pb_board`. Every row has reasons ("why") and a
+"✓ trend" flag (zone in the direction of the 4H structure when it formed). Pop-ups: `PB_ALERT` = 4H zones with the 4H
+trend, on trigger only (live 7–11 Dec: ~67 1H and ~22 4H triggers a day across the 46 markets); retests are listed as
+info notifications. Backtest: `python -m ictscan.pb_backtest [--symbols …] [--workers N]` on `hist-m4h.db` (broker H4 +
+5m from 21 Oct 2025, 1H built from 5m); 10 markets (US indices, gold, 6 FX): every timeframe × target × filter negative,
+best 4H with the 4H trend at 1R −0.06 R/trade (49.9 % wins), 4H all at 1R −0.08 R, 1H at 1R −0.13 R.
+
 ## Order blocks tab (`/obs`)
 Tom Camp's order blocks (SMC lesson 3, video 0UyvuQ9HgBY) on the same 46 markets, H1 by default and H4: the last
 down-close (up-close) candle at a swing low (high), valid once a later candle closes beyond its high (low); "with FVG" when

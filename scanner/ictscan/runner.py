@@ -7,12 +7,12 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from . import weekly
-from .config import (M4H_SYMBOLS, OB_TIMEFRAMES, PARAMS, PDS_ENABLED, PDS_TIMEFRAMES, PDS_WINDOW, REFRESH, SCAN_DELAY_SECONDS,
+from .config import (M4H_SYMBOLS, OB_TIMEFRAMES, PARAMS, PB_ALERT, PB_M5_WINDOW, PDS_ENABLED, PDS_TIMEFRAMES, PDS_WINDOW, REFRESH, SCAN_DELAY_SECONDS,
                      SYMBOLS, TIMEFRAMES, WINDOW)
 from .data import parse, sync
-from .engine import mmxm, orderblocks, pdsweep, pdsweep_live
+from .engine import mmxm, orderblocks, pbtheory, pbtheory_live, pdsweep, pdsweep_live
 from .engine.context import Context
-from .engine.core import make_bars
+from .engine.core import atr_series, find_swings, index_at, make_bars, structure
 from .engine.mmxm_live import live_setups
 from .engine.setups import detect_all
 from .engine.smt import PAIRS as SMT_PAIRS, meta_key as smt_meta_key, smt_summary
@@ -134,7 +134,7 @@ class Scanner:
         if not PDS_ENABLED:
             return 0
         day0, _ = pdsweep.day_bounds(server_now)
-        board, recs, obs = [], [], []
+        board, recs, obs, pbs, pb_recs = [], [], [], [], []
         for sym in M4H_SYMBOLS:
             try:
                 for tf in PDS_TIMEFRAMES:
@@ -155,6 +155,22 @@ class Scanner:
                 except Exception as e:
                     log.exception("order blocks failed for %s", sym)
                     errors.append(f"Order blocks {sym}: {e}")
+                try:
+                    cfg = M4H_SYMBOLS[sym]
+                    pbb = {"h4": b["h4"], "h1": b["h1"], "m5": make_bars(self.store.load_bars(sym, "m5", PB_M5_WINDOW), "m5")}
+                    if len(pbb["m5"]) > 100 and len(pbb["h1"]) > 30 and len(pbb["h4"]) > 30:
+                        zs = pbtheory.run(pbb, cfg["spread"], cfg["cost"], end_t=pbb["m5"][-1].end,
+                                          since=server_now - timedelta(days=21))
+                        h4st = structure(pbb["h4"], *find_swings(pbb["h4"], 2)).state
+                        for z in zs:  # continuation = the zone points the same way as the 4H structure when it formed
+                            k = index_at(pbb["h4"], z["formed"])
+                            z["with_trend"] = k >= 0 and h4st[k] == z["dir"]
+                        atrs = {tf: atr_series(pbb[tf])[-1] for tf in ("h4", "h1")}
+                        pbs.append(pbtheory_live.board_row(sym, cfg, zs, pbb["m5"][-1].c, atrs, server_now))
+                        pb_recs += pbtheory_live.records(sym, cfg, zs)
+                except Exception as e:
+                    log.exception("PB theory failed for %s", sym)
+                    errors.append(f"PB theory {sym}: {e}")
                 row = pdsweep.scan(b["d1"], b["h4"], b["m5"], server_now)
                 if row is None:
                     errors.append(f"PD sweeps {sym}: no previous day yet")
@@ -172,6 +188,14 @@ class Scanner:
         self.store.set_meta("pds_board", {"t": server_now.isoformat(), "day_start": day0.isoformat(), "rows": board})
         self.store.set_meta("pds_initialized", True)
         self.store.set_meta("ob_board", {"t": server_now.isoformat(), "rows": obs})
+        # PB Theory: the first run backfills three weeks of retests — mark those notifications as read
+        pb_quiet = quiet_before if self.store.get_meta("pb_initialized", False) else server_now.isoformat()
+        pop = [r for r in pb_recs if r["poi_tf"] in PB_ALERT["tfs"] and (not PB_ALERT["with_trend"] or r["pb"]["with_trend"])]
+        new += self.store.save_setups(pop, pb_quiet, offline_since)
+        pop_ids = {r["id"] for r in pop}
+        self.store.save_setups([r for r in pb_recs if r["id"] not in pop_ids], "9999")  # listed on the tab, no pop-up
+        self.store.set_meta("pb_board", {"t": server_now.isoformat(), "rows": pbs})
+        self.store.set_meta("pb_initialized", True)
         return new
 
     def run_forever(self):

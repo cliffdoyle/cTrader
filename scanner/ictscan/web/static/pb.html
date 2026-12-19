@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ICT Scanner — PB theory</title><link rel="stylesheet" href="/static/style.css">
+<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script></head>
+<body>
+<main>
+  <div class="pds-note"><b>PB theory — 4H / 1H FVG retest and continuation (PB Trading).</b> A 4H or 1H fair value gap stays
+    valid until a candle of that timeframe closes through it. When price comes back into it (retest), the scanner watches the
+    5m: the push into the zone must leave 5m FVGs, and a 5m candle closing back through the highest of them ("tap a gap,
+    inverse out of it") is the entry. Stop beyond the leg's wick; targets 1R, 2R and the nearest 1H swing (liquidity).
+    Click a row for the reasons and the chart. <span id="hist"></span></div>
+
+  <div id="detail" style="display:none">
+    <div class="section-head"><h2 id="d-title"></h2><span class="count" id="d-sub"></span></div>
+    <div class="panel"><div class="tabs seg" id="d-tf"></div><div id="chart" class="chart"></div></div>
+    <div class="panel small ob-why"><b>Why</b><ol id="d-why"></ol></div>
+  </div>
+
+  <div class="pds-bar">
+    <div class="tabs seg" id="f-tf"></div>
+    <div class="tabs seg" id="f-dir"></div>
+    <div class="tabs seg" id="f-trend"></div>
+    <div class="tabs seg" id="f-class"></div>
+  </div>
+
+  <div class="section-head"><h2>Triggered (last 48 h)</h2><span class="count" id="trig-sub"></span></div>
+  <div class="panel"><table class="matrix" id="trig"></table></div>
+
+  <div class="section-head"><h2>Retest now — waiting for the 5m inversion</h2><span class="count" id="ret-sub"></span></div>
+  <div class="panel"><table class="matrix" id="ret"></table></div>
+
+  <div class="section-head"><h2>Approaching — valid zones price has not come back to</h2><span class="count" id="wait-sub"></span></div>
+  <div class="panel"><table class="matrix" id="wait"></table></div>
+
+  <footer class="note">Zone = candle 1 wick to candle 3 wick of a 4H / 1H FVG (middle candle in the gap's direction, gap ≥ 0.1 ATR).
+    Retest window: 24 h (1H zones) / 48 h (4H zones) after price first comes back; a close through the zone on its own timeframe
+    cancels it. Entry = the 5m candle's close (market). Distance = from the price to the zone's near edge in ATRs of the zone's
+    timeframe. ✓ trend = the zone points the same way as the 4H market structure when it formed (continuation). 46 markets,
+    updated every 5 minutes; pop-ups only when a 4H zone with the 4H trend triggers (retests are listed in notifications).
+    Not trading advice; the scanner never places orders.</footer>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/chart.js"></script>
+<script>
+startShell();
+const CLASSES = ['all', 'fx', 'index', 'metal', 'energy', 'crypto'];
+const OUT = { target: 'target', stopped: 'stopped', open: 'open', no_target: '—' };
+const q = new URLSearchParams(location.search);
+let data = null, tf = 'all', dir = 'all', cls = 'all', trend = 'all', selected = q.get('sym') ? { sym: q.get('sym'), t: q.get('t'), tf: q.get('ztf') } : null, chart = null, chartTf = null;
+
+function fmt(v, dg) { return v == null ? '—' : Number(v).toFixed(dg); }
+function seg(id, items, cur, set) {
+  document.getElementById(id).innerHTML = items.map(([v, l]) => `<button data-v="${v}" class="${String(v) === String(cur) ? 'on' : ''}">${l}</button>`).join('');
+  document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { set(b.dataset.v); render(); });
+}
+function items(state) {
+  const out = [];
+  for (const r of (data.board.rows || [])) {
+    if (cls !== 'all' && r.class !== cls) continue;
+    for (const z of r.zones) {
+      if (z.state !== state || (tf !== 'all' && z.tf !== tf) || (dir !== 'all' && z.dir !== dir) || (trend === 'with' && !z.with_trend)) continue;
+      out.push({ r, z });
+    }
+  }
+  return out;
+}
+function tr(r, z, cells) {
+  const on = selected && selected.sym === r.symbol && selected.t === z.t && selected.tf === z.tf;
+  return `<tr data-sym="${esc(r.symbol)}" data-t="${esc(z.t)}" data-tf="${z.tf}" class="${on ? 'sel' : ''}" title="${esc(z.why.join('\n'))}">
+    <td><b>${esc(r.symbol)}</b> <span class="tiny muted">${esc(r.class)}</span></td><td>${dirTag(z.dir)} <span class="chip">${z.tf.toUpperCase()}</span>${z.with_trend ? ' <span class="bull" title="with the 4H trend">✓ trend</span>' : ''}</td>
+    <td class="mono small">${fmt(z.zone[0], r.digits)} – ${fmt(z.zone[1], r.digits)}</td>${cells}</tr>`;
+}
+function out(t) { if (!t) return '—'; return t.R != null ? rCell(t.R) : `<span class="tiny ${t.outcome === 'open' ? 'warn' : 'muted'}">${OUT[t.outcome] || t.outcome}</span>`; }
+
+function render() {
+  seg('f-tf', [['all', '4H + 1H'], ['h4', '4H'], ['h1', '1H']], tf, v => { tf = v; });
+  seg('f-dir', [['all', 'Both sides'], ['bullish', 'Bullish'], ['bearish', 'Bearish']], dir, v => { dir = v; });
+  seg('f-trend', [['all', 'Any trend'], ['with', 'With 4H trend']], trend, v => { trend = v; });
+  seg('f-class', CLASSES.map(c => [c, c === 'all' ? 'All markets' : c.toUpperCase()]), cls, v => { cls = v; });
+  const trig = items('triggered').sort((a, b) => b.z.entry_t.localeCompare(a.z.entry_t));
+  const ret = items('watching').sort((a, b) => (b.z.tap_t || '').localeCompare(a.z.tap_t || ''));
+  const wait = items('waiting').sort((a, b) => Math.abs(a.z.dist_atr ?? 99) - Math.abs(b.z.dist_atr ?? 99));
+  const when = data.board.t ? ` · updated ${nyShort(data.board.t)} NY` : '';
+  document.getElementById('trig-sub').textContent = `${trig.length}${when}`;
+  document.getElementById('ret-sub').textContent = `${ret.length}`;
+  document.getElementById('wait-sub').textContent = `${wait.length} (nearest 2 per timeframe and side per market)`;
+  document.getElementById('trig').innerHTML = '<tr><th>Market</th><th>Side</th><th>Zone</th><th>Entry (NY)</th><th>Entry</th><th>Stop</th><th>1R</th><th>2R</th><th>Liquidity</th></tr>' +
+    (trig.length ? trig.map(({ r, z }) => tr(r, z, `<td class="small">${esc(nyShort(z.entry_t))}</td><td class="mono small">${fmt(z.entry, r.digits)}</td>
+      <td class="mono small">${fmt(z.stop, r.digits)}</td>
+      ${['T1R', 'T2R', 'TLIQ'].map(k => { const t = z.trades[k]; return `<td class="small"><span class="mono">${fmt(t.tp, r.digits)}</span>${t.rr ? ` <span class="muted">${t.rr}R</span>` : ''}<div>${out(t)}</div></td>`; }).join('')}`)).join('')
+      : '<tr><td colspan="9" class="muted">No entry in the last 48 hours.</td></tr>');
+  document.getElementById('ret').innerHTML = '<tr><th>Market</th><th>Side</th><th>Zone</th><th>Retest since (NY)</th><th>Leg extreme</th><th>5m FVGs in leg</th><th>Trigger: 5m close beyond</th><th>Price</th></tr>' +
+    (ret.length ? ret.map(({ r, z }) => tr(r, z, `<td class="small">${esc(nyShort(z.tap_t))}</td><td class="mono small">${fmt(z.leg_low, r.digits)}</td>
+      <td class="small">${z.gaps || '<span class="muted">none yet</span>'}</td><td class="mono small">${z.trigger != null ? (z.dir === 'bullish' ? '▲ ' : '▼ ') + fmt(z.trigger, r.digits) : '—'}</td>
+      <td class="mono small">${fmt(r.price, r.digits)}${z.in_zone ? ' <span class="warn">in zone</span>' : ''}</td>`)).join('')
+      : '<tr><td colspan="8" class="muted">No zone is being retested right now.</td></tr>');
+  document.getElementById('wait').innerHTML = '<tr><th>Market</th><th>Side</th><th>Zone</th><th>Formed (NY)</th><th>Distance</th><th>Price</th></tr>' +
+    (wait.length ? wait.map(({ r, z }) => tr(r, z, `<td class="small">${esc(nyShort(z.formed))}</td><td class="small">${z.dist_atr} ATR</td><td class="mono small">${fmt(r.price, r.digits)}</td>`)).join('')
+      : '<tr><td colspan="6" class="muted">No valid zone.</td></tr>');
+  document.querySelectorAll('tr[data-sym]').forEach(row => row.onclick = () => {
+    selected = { sym: row.dataset.sym, t: row.dataset.t, tf: row.dataset.tf }; chartTf = null;
+    history.replaceState(null, '', `?sym=${encodeURIComponent(selected.sym)}&t=${encodeURIComponent(selected.t)}&ztf=${selected.tf}`);
+    render(); showDetail(true);
+  });
+}
+
+async function showDetail(scroll) {
+  if (!selected) return;
+  const r = (data.board.rows || []).find(x => x.symbol === selected.sym); if (!r) return;
+  const z = r.zones.find(x => x.t === selected.t && x.tf === selected.tf) || r.zones[0]; if (!z) return;
+  const dg = r.digits;
+  if (!chartTf) chartTf = z.state === 'waiting' ? z.tf : 'm5';
+  document.getElementById('detail').style.display = '';
+  if (scroll) document.getElementById('detail').scrollIntoView({ behavior: 'smooth' });
+  document.getElementById('d-title').innerHTML = `${esc(r.symbol)} ${dirTag(z.dir)} <span class="small muted">${z.tf.toUpperCase()} FVG ${fmt(z.zone[0], dg)} – ${fmt(z.zone[1], dg)}</span>`;
+  document.getElementById('d-sub').textContent = z.state === 'watching' ? 'retest — waiting for the 5m inversion' : z.state;
+  document.getElementById('d-why').innerHTML = z.why.map(w => `<li>${esc(w)}</li>`).join('');
+  seg('d-tf', [['m5', '5m'], ['h1', '1H'], ['h4', '4H']], chartTf, v => { chartTf = v; showDetail(false); });
+  if (chart) chart.chart.remove();
+  chart = makeChart(document.getElementById('chart'), dg);
+  const bars = await api(`/api/bars/${encodeURIComponent(r.symbol)}/${chartTf}?n=${chartTf === 'm5' ? 600 : 300}`);
+  chart.series.setData(bars);
+  zone(chart, z.zone[0], z.zone[1], z.dir === 'bullish' ? '#22c39a' : '#ff5d6c', `${z.tf.toUpperCase()} FVG`);
+  if (z.trigger != null) hline(chart, z.trigger, '#9b7bff', 'trigger', 2);
+  if (z.leg_low != null && z.state !== 'triggered') hline(chart, z.leg_low, '#8a97a8', 'leg', 1);
+  if (z.state === 'triggered') {
+    hline(chart, z.entry, '#f5b84a', 'entry', 0, 2);
+    hline(chart, z.stop, '#ff5d6c', 'stop', 0, 2);
+    hline(chart, z.trades.T1R.tp, '#22c39a', '1R', 2);
+    hline(chart, z.trades.T2R.tp, '#22c39a', '2R', 1);
+    if (z.trades.TLIQ.tp != null) hline(chart, z.trades.TLIQ.tp, '#22c39a', 'liquidity', 1);
+    addMarker(chart, bars, z.entry_t, { position: z.dir === 'bullish' ? 'belowBar' : 'aboveBar', color: '#f5b84a', shape: z.dir === 'bullish' ? 'arrowUp' : 'arrowDown', text: 'entry' });
+  }
+  if (z.tap_t) addMarker(chart, bars, z.tap_t, { position: z.dir === 'bullish' ? 'belowBar' : 'aboveBar', color: '#9b7bff', shape: 'circle', text: 'retest' });
+  const t0 = Math.floor(new Date(z.tap_t || z.formed).getTime() / 1000), sec = { m5: 300, h1: 3600, h4: 14400 }[chartTf];
+  chart.chart.timeScale().setVisibleRange({ from: t0 - 80 * sec, to: bars.length ? bars[bars.length - 1].time : t0 + 80 * sec });
+}
+
+function histText() {
+  const c = ((data.backtest || {}).combos) || {};
+  const g = k => c[k] ? `${fmtR(c[k].all.avg_r)} (${c[k].all.trades} trades, ${c[k].profitable}/${c[k].symbols} markets profitable)` : '—';
+  return data.backtest ? `Backtest, past year, 10 markets (US indices, gold, 6 FX pairs), costs included — 4H zones at 1R: ${g('all|h4|T1R')}; 1H at 1R: ${g('all|h1|T1R')}; 4H with the 4H trend at 1R (the pop-up rule): ${g('with H4 trend|h4|T1R')}. No version made money.` : '';
+}
+async function load() { data = await api('/api/pb'); setUnread(data.unread); setHealth(data.health); document.getElementById('hist').textContent = histText(); render(); }
+load().then(() => showDetail(false)); setInterval(load, 60000);
+</script>
+</body></html>

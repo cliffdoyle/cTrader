@@ -21,7 +21,7 @@ ACTIVE = ("watch", "armed", "limit", "triggered")
 DASH_SYMS = tuple(s for s in (DASHBOARD_SYMBOLS or SYMBOLS) if s in SYMBOLS)
 FILT = {"grades": SHOW_GRADES, "symbols": DASHBOARD_SYMBOLS, "kinds": DASHBOARD_SETUPS}
 # Notifications: the dashboard filter plus the previous-day sweep scanner (its own page, all markets).
-NFILT = {**FILT, "also": ("%-PDS-%",)}
+NFILT = {**FILT, "also": ("%-PDS-%", "%-PBT-%")}
 
 
 def _authorised(header):
@@ -179,6 +179,16 @@ def create_app(store, scanner=None):
     @app.get("/obs")
     def obs_page():
         return page("obs.html")
+
+    @app.get("/pb")
+    def pb_page():
+        return page("pb.html")
+
+    @app.get("/api/pb")
+    def pb_api():
+        """PB Theory tab: per market the valid 4H/1H FVG zones (waiting / retest / triggered) and the backtest summary."""
+        return {"unread": store.unread_count(**NFILT), "health": store.get_meta("health"),
+                "board": store.get_meta("pb_board") or {}, "backtest": store.get_meta("backtest:pb")}
 
     @app.get("/api/obs")
     def obs_api():

@@ -21,7 +21,7 @@ SYMBOLS = {
 # Use ("A", "B", "C") to list everything again.
 SHOW_GRADES = ("A",)
 # Setups whose notifications pop up even while the old S1–S4 alerts are muted (store meta "alerts_muted").
-ALERT_SETUPS = ("MMXM", "PDS")
+ALERT_SETUPS = ("MMXM", "PDS", "PBT")
 # What the dashboard shows (all symbols are still scanned and stored). Empty tuple = no restriction.
 DASHBOARD_SYMBOLS = ("NAS100", "US30", "US500")
 DASHBOARD_SETUPS = ("MMXM",)
@@ -98,6 +98,11 @@ PDS_TIMEFRAMES = ("d1", "h4", "h1", "m5")
 PDS_WINDOW = {"d1": 400, "h4": 600, "h1": 1000, "m5": 400}
 # Order blocks tab (engine/orderblocks.py, page /obs) on the same markets: H1 (default view) and H4.
 OB_TIMEFRAMES = ("h1", "h4")
+# PB Theory tab (engine/pbtheory.py, page /pb): 4H/1H FVG retest + 5m inversion; 5m candles kept for it (≈ 3 weeks).
+PB_M5_WINDOW = 6500
+# Which PB zones pop up when they trigger (the tab lists all). Live 7–11 Dec: ~67 1H and ~22 4H triggers per day across
+# the 46 markets, so all of them would be noise.
+PB_ALERT = {"tfs": ("h4",), "with_trend": True}
 
 DATA_DIR = Path(os.environ.get("ICTSCAN_DATA", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ictscan"))
 DB_PATH = DATA_DIR / "ictscan.db"
