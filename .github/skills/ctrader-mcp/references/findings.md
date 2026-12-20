@@ -23,7 +23,10 @@ Append new verified facts here (newest at the bottom of each section). Include t
   uvicorn had vanished from Python 3.12 → `pip install -r scanner/requirements.txt` with
   `%LOCALAPPDATA%\Programs\Python\Python312\python.exe` (the `python` on PATH is another install). Deployed
   (full rebuild, commit b171357): backup `/root/ictscan-code-backup-20261220-194544.tgz`; live bundle + wasm checked,
-  container `nova-shot` renders drawings.
+  container `nova-shot` renders drawings. Follow-up: TradingView-style settings dialog + full Fib level editor
+  (`DrawingSettings.tsx`, Rust `FibStyle`; drawings without `fib` keep the classic look), commit 89aa958, backup
+  `/root/ictscan-code-backup-20261220-201700.tgz`. The integrated browser panel can be tiny: page.screenshot →
+  base64 → decode locally gives a full-size capture; the screenshot tool resizes the page.
 - 2026-12-20: **Nova chart phase 1** — Terminal **Classic / Nova β** switch (`nova.engine`); `NovaChartPanel.tsx` on
   the Rust/WebAssembly engine: 7 styles, Auto/Log/%/Inverted scale, volume pane (splitter), EMAs, swings, PDH/PDL,
   alert lines, AI highlight, pan/zoom/pinch/axis drags/keyboard, magnet crosshair, go to date, older history (1,500
