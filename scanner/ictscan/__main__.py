@@ -7,7 +7,7 @@ from logging.handlers import RotatingFileHandler
 
 import uvicorn
 
-from .config import DASHBOARD_SYMBOLS, DATA_DIR, DB_PATH, LOG_PATH, SYMBOLS, WEB_HOST, WEB_PORT
+from .config import DASHBOARD_SYMBOLS, DATA_DIR, DB_PATH, LOG_PATH, M4H_SYMBOLS, SYMBOLS, WEB_HOST, WEB_PORT
 from .runner import Scanner
 from .store import Store
 from .web.app import create_app
@@ -31,7 +31,9 @@ def main():
     store = Store(DB_PATH)
     scanner = Scanner(store)
     threading.Thread(target=scanner.run_forever, name="scanner", daemon=True).start()
-    threading.Thread(target=scanner.run_live, args=(DASHBOARD_SYMBOLS or tuple(SYMBOLS),), name="live", daemon=True).start()
+    # Live quotes for every market: the terminal's watchlist and charts tick on all of them (dashboard symbols first).
+    live_syms = tuple(dict.fromkeys((*(DASHBOARD_SYMBOLS or ()), *SYMBOLS, *M4H_SYMBOLS)))
+    threading.Thread(target=scanner.run_live, args=(live_syms,), name="live", daemon=True).start()
     log.info("Dashboard on http://%s:%s (data in %s)", WEB_HOST, WEB_PORT, DATA_DIR)
     uvicorn.run(create_app(store, scanner), host=WEB_HOST, port=WEB_PORT, log_level="warning", log_config=None)
 

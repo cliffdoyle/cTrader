@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect as ws_connect
 
-from .config import DATA_DIR, SYMBOLS
+from .config import DATA_DIR, M4H_SYMBOLS, SYMBOLS
 from .engine.core import TF_SECONDS
 from .mcp import MCPError, MCPUnavailable
 
@@ -46,14 +46,16 @@ TOKEN_FILE = DATA_DIR / "openapi-tokens.json"
 PERIOD = {"m1": 1, "m5": 5, "m15": 7, "m30": 8, "h1": 9, "h4": 10, "d1": 12, "w1": 13}
 APP_AUTH, APP_AUTH_RES = 2100, 2101
 ACC_AUTH, ACC_AUTH_RES = 2102, 2103
+ASSETS_REQ, ASSETS_RES = 2112, 2113
 SYMBOLS_REQ, SYMBOLS_RES = 2114, 2115
+SYMBOL_BY_ID, SYMBOL_BY_ID_RES = 2116, 2117
 TRENDBARS, TRENDBARS_RES = 2137, 2138
 ERROR_RES, COMMON_ERROR = 2142, 50
 TOKEN_INVALIDATED, CLIENT_DISCONNECT = 2147, 2148
 ACCOUNTS, ACCOUNTS_RES = 2149, 2150
 SUB_SPOTS, SUB_SPOTS_RES, SPOT_EVENT = 2127, 2128, 2131
 HEARTBEAT = 51
-ALLOWED_REQUESTS = {APP_AUTH, ACC_AUTH, SYMBOLS_REQ, TRENDBARS, ACCOUNTS, SUB_SPOTS, HEARTBEAT}
+ALLOWED_REQUESTS = {APP_AUTH, ACC_AUTH, ASSETS_REQ, SYMBOLS_REQ, SYMBOL_BY_ID, TRENDBARS, ACCOUNTS, SUB_SPOTS, HEARTBEAT}
 HIST_SPACING = 0.25  # historical-data requests are rate limited (5/s); stay under it
 TOKEN_ERRORS = ("TOKEN", "OA_AUTH", "ACCOUNT_NOT_AUTHORIZED")
 
@@ -151,6 +153,10 @@ def _price(v, digits):
     return round(int(v) / 100000, digits)
 
 
+def digits_of(symbol):
+    return (SYMBOLS.get(symbol) or M4H_SYMBOLS.get(symbol) or {}).get("digits", 5)
+
+
 def convert_trendbar(tb, digits):
     low = int(tb.get("low", 0))
     t = datetime.fromtimestamp(int(tb["utcTimestampInMinutes"]) * 60, timezone.utc)
@@ -168,6 +174,7 @@ class OpenAPIClient:
         self.is_live = None
         self.symbols = {}
         self.names = {}
+        self.light = {}
         self.info = {}
         self.send_lock = threading.Lock()
         self.conn_lock = threading.RLock()
@@ -255,7 +262,7 @@ class OpenAPIClient:
         name = self.names.get(int(p.get("symbolId", 0)))
         if not name:
             return
-        digits = SYMBOLS.get(name, {}).get("digits", 5)
+        digits = digits_of(name)
         ts = p.get("timestamp")
         now = datetime.fromtimestamp(int(ts) / 1000, timezone.utc) if ts else datetime.now(timezone.utc)
         with self.quote_lock:
@@ -373,6 +380,7 @@ class OpenAPIClient:
             raise
         self.symbols = {s["symbolName"]: int(s["symbolId"]) for s in syms.get("symbol", []) if s.get("symbolName")}
         self.names = {v: k for k, v in self.symbols.items()}
+        self.light = {s["symbolName"]: s for s in syms.get("symbol", []) if s.get("symbolName")}
         self.info = {"account": acc.get("traderLogin"), "live": bool(acc.get("isLive")), "broker": acc.get("brokerTitleShort"),
                      "scope": res.get("permissionScope"), "symbols": len(self.symbols)}
         log.info("Open API connected: %s", self.info)
@@ -437,7 +445,7 @@ class OpenAPIClient:
         """All bars with open time in [start, end], oldest first. Pages backwards in windows of about 1000 bars and
         halves the window if the server reports more data or rejects the range."""
         sid, sec = self.symbol_id(symbol), TF_SECONDS[tf]
-        digits = SYMBOLS.get(symbol, {}).get("digits", 5)
+        digits = digits_of(symbol)
         start_ms, to_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
         window, min_window = 1000 * sec * 1000, 10 * sec * 1000
         out = {}
@@ -462,6 +470,29 @@ class OpenAPIClient:
                 break
             to_ms = frm - 1
         return [out[k] for k in sorted(out)]
+
+    def specs(self, names):
+        """Contract details for `names` (read-only): units per lot, volume limits in lots, base/quote currency."""
+        self.ensure_connected()
+        assets = {int(a["assetId"]): a.get("name") for a in
+                  self._rpc(ASSETS_REQ, {"ctidTraderAccountId": self.account_id}, ASSETS_RES).get("asset", [])}
+        ids = [self.symbols[n] for n in names if n in self.symbols]
+        if not ids:
+            return {}
+        res = self._rpc(SYMBOL_BY_ID, {"ctidTraderAccountId": self.account_id, "symbolId": ids}, SYMBOL_BY_ID_RES)
+        out = {}
+        for s in res.get("symbol", []):
+            name = self.names.get(int(s["symbolId"]))
+            light = self.light.get(name) or {}
+            lot = int(s.get("lotSize") or 0) / 100  # Open API volumes are in cents of a unit
+            out[name] = {"lot_units": lot, "digits": s.get("digits"), "pip_position": s.get("pipPosition"),
+                         "min_lots": round(int(s.get("minVolume") or 0) / 100 / lot, 4) if lot else None,
+                         "step_lots": round(int(s.get("stepVolume") or 0) / 100 / lot, 4) if lot else None,
+                         "max_lots": round(int(s.get("maxVolume") or 0) / 100 / lot, 2) if lot else None,
+                         "base": assets.get(int(light.get("baseAssetId") or 0)),
+                         "quote": assets.get(int(light.get("quoteAssetId") or 0)),
+                         "description": light.get("description")}
+        return out
 
     # --- MCPClient-compatible interface ---
     def call(self, tool, args=None):

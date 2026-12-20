@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from .backtest import COSTS
+COSTS = {"NAS100": 1.5, "US30": 2.5, "US500": 0.6}  # round-trip cost in points (was ictscan.backtest.COSTS)
 from .config import DATA_DIR, DB_PATH, SYMBOLS, TIMEFRAMES
 from .engine import mmxm
 from .engine.core import make_bars
