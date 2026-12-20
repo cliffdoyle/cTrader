@@ -7,7 +7,9 @@ import {
 import { BellPlus, Camera, Check, Layers, Loader2, Maximize2, Minimize2, Redo2, Sparkles, Undo2 } from "lucide-react";
 import { api } from "../../api";
 import type { Bar, Highlight, PriceAlert, Quote, SymbolInfo, TF } from "../../types";
-import { TF_SEC, axisLabel, bucket, crossLabel, dispTime, fmtPrice, nyZoneTag } from "../../lib/time";
+import { TF_SEC, axisLabel, crossLabel, dispTime, fmtPrice, nyZoneTag } from "../../lib/time";
+import { liveBar } from "../../lib/liveBars";
+import { useLiveQuote } from "../../lib/useQuotes";
 import { ema } from "../../lib/indicators";
 import { PALETTE, useTheme, type Palette } from "../../lib/theme";
 import { COLORS, DrawingLayer, type Drawing, type Tool } from "./drawings";
@@ -95,7 +97,8 @@ type Props = {
   onAlertAt?: (price: number) => void;
 };
 
-export function ChartPanel({ sym, tf, setTf, quote, highlight, onSelection, onDrawings, layerRef, left, headExtra, overlay, bottomRight, aiOpen, onAI, alerts, onAlertAt }: Props) {
+export function ChartPanel({ sym, tf, setTf, quote: polled, highlight, onSelection, onDrawings, layerRef, left, headExtra, overlay, bottomRight, aiOpen, onAI, alerts, onAlertAt }: Props) {
+  const quote = useLiveQuote(sym.symbol, polled);
   const wrapRef = useRef<HTMLDivElement>(null);
   const elRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -352,21 +355,21 @@ export function ChartPanel({ sym, tf, setTf, quote, highlight, onSelection, onDr
   // live forming candle from the quote stream
   useEffect(() => {
     const candles = candleRef.current, bars = barsRef.current;
-    if (!candles || !quote?.bid || !quote.t || !bars.length) return;
-    const t = Date.parse(quote.t) / 1000;
-    const b0 = bucket(t, tf);
+    if (!candles || !quote || !bars.length) return;
     const last = bars[bars.length - 1];
-    if (b0 < last.time) return;
+    const nb = liveBar(last, quote, tf);
+    if (!nb) return;
     let bar: Bar;
-    if (b0 === last.time || dispTime(b0) <= dispTime(last.time)) {
-      bar = { ...last, high: Math.max(last.high, quote.bid), low: Math.min(last.low, quote.bid), close: quote.bid };
+    if (nb.time === last.time || dispTime(nb.time) <= dispTime(last.time)) {
+      bar = { ...last, high: Math.max(last.high, nb.high), low: Math.min(last.low, nb.low), close: nb.close };
       bars[bars.length - 1] = bar;
     } else {
-      bar = { time: b0, open: quote.bid, high: quote.bid, low: quote.bid, close: quote.bid, volume: 0 };
+      bar = nb;
       bars.push(bar);
       layerRef.current?.setBars(bars, TF_SEC[tf]);
     }
     candles.update(toSeries(bar));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quote?.bid, quote?.t, tf, layerRef]);
 
   useEffect(() => {

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import time
@@ -262,6 +263,53 @@ class TerminalApiTests(unittest.TestCase):
             v = asgi(app, "POST", "/api/v2/votes/EURUSD", {"cookie": cookie, "content-type": "application/json"},
                      json.dumps({"vote": "take"}).encode())
             self.assertEqual(json.loads(v["body"]), {"take": 1, "skip": 0, "mine": "take"})
+
+    def test_quote_stream_pushes_new_ticks_and_stops_on_disconnect(self):
+        from types import SimpleNamespace
+        from ictscan.store import Store
+        from ictscan.web import app as appmod
+        ticks = iter(range(10**6))
+
+        class Client:  # a new spot quote every poll of the stream
+            def quote(self, sym):
+                k = next(ticks)
+                return {"bid": 100.0 + k, "ask": 100.5 + k, "t": f"2026-12-20T21:00:{k % 60:02d}.{k:06d}+00:00",
+                        "m1": {"time": 1797800400, "open": 100.0, "high": 100.0 + k, "low": 99.0, "close": 100.0 + k}}
+
+        from ictscan.web import platform as plat
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(appmod, "DASH_PASSWORD", ""), mock.patch.object(plat, "DASH_PASSWORD", ""):
+            app = appmod.create_app(Store(Path(d) / "t.db"), SimpleNamespace(client=Client()))
+            out = {"status": None, "headers": {}, "body": b""}
+            enough = asyncio.Event()
+            scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+                     "path": "/api/v2/stream/EURUSD", "raw_path": b"/api/v2/stream/EURUSD", "query_string": b"", "root_path": "",
+                     "server": ("127.0.0.1", 8765), "client": ("127.0.0.1", 5000), "headers": []}
+            first = [True]
+
+            async def receive():
+                if first[0]:
+                    first[0] = False
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                await enough.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(m):
+                if m["type"] == "http.response.start":
+                    out["status"] = m["status"]
+                    out["headers"] = {k.decode().lower(): v.decode() for k, v in m["headers"]}
+                elif m["type"] == "http.response.body":
+                    out["body"] += m.get("body", b"")
+                    if out["body"].count(b"data: ") >= 3:
+                        enough.set()
+
+            asyncio.run(asyncio.wait_for(app(scope, receive, send), 10))  # returns only if the disconnect ends the stream
+            self.assertEqual(out["status"], 200)
+            self.assertTrue(out["headers"]["content-type"].startswith("text/event-stream"))
+            events = [json.loads(x[6:]) for x in out["body"].decode().split("\n\n") if x.startswith("data: ")]
+            self.assertGreaterEqual(len(events), 3)
+            self.assertEqual((events[0]["bid"], events[1]["bid"]), (100.0, 101.0))
+            self.assertEqual(events[1]["m1"]["high"], 101.0)
+            self.assertEqual(asgi(app, "GET", "/api/v2/stream/NOPE")["status"], 404)
 
 
 if __name__ == "__main__":

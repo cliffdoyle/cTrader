@@ -81,6 +81,10 @@ class ChartData:
             return self.locks.setdefault((sym, tf), threading.Lock())
 
     # --- public ---
+    def synced(self, sym, tf):
+        """Unix time of the last Open API refresh of the newest candles (None offline): bars closed by then are final."""
+        return int(self.fresh[(sym, tf)]) if self.online and (sym, tf) in self.fresh else None
+
     def bars(self, sym, tf, n=500, before=None):
         """Up to `n` candles (oldest first) opening before `before` (unix seconds; None = newest)."""
         n = max(1, min(int(n), MAX_BARS))

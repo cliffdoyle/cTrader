@@ -11,6 +11,15 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-21: **BTCUSD "lag" investigation (Nova, 1m).** Data is real: Pepperstone's BTCUSD CFD via the Open API spot
+  feed (also on Sundays); bid ≈ $38 under Coinbase spot (spread ≈ $26) — it will not match TradingView's exchange feeds.
+  Server quotes were 0.45 s old on average (max 4 s), `/quotes` 22 ms. Causes: the browser polled `/quotes` every 1 s
+  (+ round trip), so price moved in ~1–1.3 s steps; the forming candle was built from those samples only — 1 s sampling
+  missed 25–35 % of the broker's 1m high–low range — and was never corrected until a reload. Rendering was not the cause:
+  real 1,500-bar BTCUSD 1m at 3200×1800 = 7 ms native with the default overlays; with every ICT switch + 30 days of
+  session history 15–25 ms (back pass of session/FVG fills ≈ 13 ms, ICT rebuild per tick ≈ 2.5 ms). Fix: `/stream/{sym}`
+  SSE (every tick ≤ 10/s + forming M1 bar from every tick), tick-exact wicks in the forming candle, broker candles
+  reconciled every 20 s via `/bars` `synced`. Caddy (`encode zstd gzip`) sits in front of scanner.zuristay.com.
 - 2026-12-21: **Session boxes on the Nova chart** = Rust port (`scanner/chart/src/sessions.rs`) of the Sessions group of
   `addons/tradingview/ICT Scanner Levels.pine` (Pine `Rec`/`sessBounds`/`tradingDay` incl. weekend → Monday, box /
   label / tick / sweep-line rules, Pine transparency t → alpha (100−t)·255/100, 470-box history cap). Replaced the

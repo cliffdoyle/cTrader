@@ -2,7 +2,9 @@
 checklist, per-user drawings/preferences and the AI review. Everything here is read-only towards the broker."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import secrets
 import threading
 import time
@@ -10,6 +12,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 
 from .. import ai
 from ..accounts import AccountError, Accounts
@@ -177,8 +180,9 @@ def create_router(store, scanner, accounts: Accounts, charts):
         if sym not in M4H_SYMBOLS or tf not in TF_SEC:
             raise HTTPException(404, "unknown symbol/timeframe")
         rows = charts.bars(sym, tf, n, before)
-        return {"symbol": sym, "tf": tf, "bars": [{"time": b["t"], "open": b["o"], "high": b["h"], "low": b["l"],
-                                                   "close": b["c"], "volume": b.get("v") or 0} for b in rows]}
+        return {"symbol": sym, "tf": tf, "synced": charts.synced(sym, tf),
+                "bars": [{"time": b["t"], "open": b["o"], "high": b["h"], "low": b["l"],
+                          "close": b["c"], "volume": b.get("v") or 0} for b in rows]}
 
     def day_info():
         """Per market: today's D1 open and the last stored close (refreshed at most once a minute)."""
@@ -210,6 +214,34 @@ def create_router(store, scanner, accounts: Accounts, charts):
             out[sym] = {"bid": bid, "ask": q.get("ask"), "t": q.get("t"), "live": age is not None and age < 120,
                         "day_open": d.get("open"), "chg_pct": chg}
         return {"server_time": now.isoformat(), "quotes": out}
+
+    @r.get("/stream/{sym}")
+    async def stream(sym: str, request: Request):
+        """Server-sent events: every new spot quote of one market (≤ 10 a second) with its forming M1 bar, whose
+        high / low come from every tick — the chart's live candle no longer depends on how often the browser polls."""
+        need(request)
+        if sym not in M4H_SYMBOLS:
+            raise HTTPException(404, "unknown symbol")
+        get = getattr(client, "quote", None)
+
+        async def events():
+            yield "retry: 1000\n\n"
+            last, quiet, end = None, 0.0, time.monotonic() + 600  # the browser reconnects; a missed disconnect can't leak
+            while time.monotonic() < end and not await request.is_disconnected():
+                q = get(sym) if get else None
+                if q and q.get("t") and q["t"] != last:
+                    last, quiet = q["t"], 0.0
+                    age = (datetime.now(timezone.utc) - datetime.fromisoformat(q["t"])).total_seconds()
+                    yield "data: " + json.dumps({"bid": q.get("bid"), "ask": q.get("ask"), "t": q["t"], "live": age < 120,
+                                                 "m1": q.get("m1")}, separators=(",", ":")) + "\n\n"
+                elif quiet >= 15:
+                    quiet = 0.0
+                    yield ": ping\n\n"  # keeps proxies from closing a quiet stream (weekends, closed markets)
+                await asyncio.sleep(0.1)
+                quiet += 0.1
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
     # --- analysis checklist ---
     def boards():

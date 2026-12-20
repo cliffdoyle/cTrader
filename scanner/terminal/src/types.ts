@@ -42,6 +42,8 @@ export type Quote = {
   live: boolean;
   day_open: number | null;
   chg_pct: number | null;
+  /** Forming 1-minute bar built by the server from every tick (live stream only). */
+  m1?: { time: number; open: number; high: number; low: number; close: number } | null;
 };
 
 export type Bar = { time: number; open: number; high: number; low: number; close: number; volume: number };

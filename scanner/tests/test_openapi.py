@@ -300,6 +300,19 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(c.live_bars["NAS100"]["time"], t0 // 1000 + 300)
         self.assertEqual(c.live_bars["NAS100"]["open"], 99.0)
 
+    def test_quote_carries_the_forming_minute_from_every_tick(self):
+        c = OpenAPIClient(creds=mock.Mock())
+        c.names = {7: "NAS100"}
+        self.assertIsNone(c.quote("NAS100"))
+        t0 = 1792692000000  # a minute boundary
+        for ms, bid in ((0, 100.0), (10_000, 104.0), (20_000, 97.0), (59_000, 101.0)):
+            c._on_spot({"symbolId": 7, "bid": int(bid * 100000), "timestamp": t0 + ms})
+        q = c.quote("NAS100")
+        self.assertEqual(q["bid"], 101.0)
+        self.assertEqual(q["m1"], {"time": t0 // 1000, "open": 100.0, "high": 104.0, "low": 97.0, "close": 101.0})
+        c._on_spot({"symbolId": 7, "bid": 10200000, "timestamp": t0 + 60_000})
+        self.assertEqual(c.quote("NAS100")["m1"], {"time": t0 // 1000 + 60, "open": 102.0, "high": 102.0, "low": 102.0, "close": 102.0})
+
     def test_lost_connection_fails_waiting_requests_fast(self):
         c = self.client(lambda m: None)
         c.ws.inbox.put(ConnectionError("reset"))

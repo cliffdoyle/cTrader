@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { CalendarSearch, Camera, ClipboardCopy, Layers as LayersIcon, Loader2, Maximize2, Minimize2, Sparkles } from "lucide-react";
 import { api } from "../../api";
 import type { Bar, Highlight, PriceAlert, Quote, SymbolInfo, TF } from "../../types";
-import { TF_SEC, bucket, fmtPrice, nyLocalToUnix, nyZoneTag } from "../../lib/time";
+import { TF_SEC, fmtPrice, nyLocalToUnix, nyZoneTag } from "../../lib/time";
+import { liveBar, reconcile } from "../../lib/liveBars";
+import { useLiveQuote } from "../../lib/useQuotes";
 import { ema } from "../../lib/indicators";
 import { PALETTE, useTheme, type Palette } from "../../lib/theme";
 import { NovaChart, STYLES, type ChartInfo, type IctSettings, type Layers, type Overlay, type ScaleMode, type SessionsSettings } from "../../chart/nova/novaChart";
@@ -100,13 +102,15 @@ type Props = {
 
 /** Terminal chart on the Nova engine (Rust → WebAssembly): styles, scales, panes, interaction, live data (phase 1)
  * and drawing tools (phase 2 — rendered and hit-tested in Rust, interaction in `novaDrawings.ts`). */
-export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, onDrawings, left, headExtra, overlay, bottomRight, aiOpen, onAI, alerts, onAlertAt }: Props) {
+export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSelection, onDrawings, left, headExtra, overlay, bottomRight, aiOpen, onAI, alerts, onAlertAt }: Props) {
+  const quote = useLiveQuote(sym.symbol, polled);
   const wrapRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const baseRef = useRef<HTMLCanvasElement>(null);
   const overRef = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<NovaChart | null>(null);
   const barsRef = useRef<Bar[]>([]);
+  const barsKey = useRef("");
   const lastLines = useRef<(number | null)[]>([]);
   const olderRef = useRef({ done: false });
   const olderP = useRef<Promise<boolean> | null>(null);
@@ -363,6 +367,7 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
       .then((r) => {
         if (cancelled) return;
         barsRef.current = r.bars;
+        barsKey.current = `${sym.symbol}|${tf}`;
         ch.setBars(r.bars, TF_SEC[tf]);
         ch.setSymbol(sym.symbol, sym.digits);
         ch.resetView();
@@ -476,22 +481,36 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
   // live forming candle from the quote stream
   useEffect(() => {
     const ch = chartRef.current, bars = barsRef.current;
-    if (!ch || !quote?.bid || !quote.t || !bars.length) return;
-    const t = Date.parse(quote.t) / 1000;
-    const b0 = bucket(t, tf);
-    const last = bars[bars.length - 1];
-    if (b0 < last.time) return;
-    let bar: Bar;
-    if (b0 === last.time) {
-      bar = { ...last, high: Math.max(last.high, quote.bid), low: Math.min(last.low, quote.bid), close: quote.bid };
-      bars[bars.length - 1] = bar;
-    } else {
-      bar = { time: b0, open: quote.bid, high: quote.bid, low: quote.bid, close: quote.bid, volume: 0 };
-      bars.push(bar);
-    }
+    if (!ch || !quote || barsKey.current !== `${sym.symbol}|${tf}`) return;
+    const bar = liveBar(bars[bars.length - 1], quote, tf);
+    if (!bar) return;
+    if (bar.time === bars[bars.length - 1].time) bars[bars.length - 1] = bar;
+    else bars.push(bar);
     ch.updateLast(bar);
     relayer();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quote?.bid, quote?.t, tf, relayer]);
+
+  // the broker's own newest candles every 20 s: closed candles become exact, the forming one keeps its wicks
+  useEffect(() => {
+    if (!ready) return;
+    let off = false;
+    const key = `${sym.symbol}|${tf}`;
+    const sync = () => api.get<{ bars: Bar[]; synced: number | null }>(`/bars/${sym.symbol}/${tf}?n=3`).then((r) => {
+      const ch = chartRef.current, bars = barsRef.current;
+      if (off || !ch || barsKey.current !== key || !bars.length) return;
+      const k = reconcile(bars, r.bars, r.synced, TF_SEC[tf]);
+      if (k < 0) return;
+      if (k >= bars.length - 1) ch.updateLast(bars[bars.length - 1]);
+      else ch.setBars(bars, TF_SEC[tf]);
+      relayer();
+    }).catch(() => {});
+    const timer = window.setInterval(sync, 20_000);
+    return () => {
+      off = true;
+      window.clearInterval(timer);
+    };
+  }, [ready, sym.symbol, tf, relayer]);
 
   // ---- pointer interaction ----
   const pos = (e: { clientX: number; clientY: number }) => {

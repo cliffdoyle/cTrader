@@ -167,9 +167,36 @@ fn bench() {
     eprintln!("3200x1800: render {render_ms:.2} ms/frame, png encode {:.1} ms ({} KB)", t.elapsed().as_secs_f64() * 1000.0, png.len() / 1024);
 }
 
+/// Times a real request (single chart): pan frames (render only) and live-tick frames (forming bar update + render).
+fn bench_spec(path: &str) {
+    let req: Req = serde_json::from_str(&std::fs::read_to_string(path).expect("spec")).expect("bad spec");
+    let p = req.single.expect("single chart spec");
+    let mut c = render_panel(p, req.width, req.height, req.dpr, req.dark);
+    let n = 60;
+    let t = std::time::Instant::now();
+    for k in 0..n {
+        c.pan(if k % 2 == 0 { 23.0 } else { -23.0 });
+        c.render();
+    }
+    let pan = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    let mut last = *c.bars.last().unwrap();
+    let t = std::time::Instant::now();
+    for k in 0..n {
+        last.c += if k % 2 == 0 { 1.0 } else { -1.0 };
+        c.update_last(last);
+        c.render();
+    }
+    let tick = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    eprintln!("{}x{}: pan {pan:.2} ms/frame, live tick {tick:.2} ms/frame", c.px_width(), c.px_height());
+}
+
 fn main() {
-    if std::env::args().any(|a| a == "--bench") {
-        return bench();
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(k) = args.iter().position(|a| a == "--bench") {
+        return match args.get(k + 1) {
+            Some(path) => bench_spec(path),
+            None => bench(),
+        };
     }
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).expect("stdin");

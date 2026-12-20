@@ -98,7 +98,10 @@ the app into `ictscan/web/terminal/`, which FastAPI serves at `/app/` (commit th
 - **API** `/api/v2/*` (`web/platform.py`): symbols with the broker's contract specs (Open API asset list + symbol by id,
   read-only, cached a day in meta `symbol_specs`), candles for every market m1–w1 (`chartdata.py`: fetched from the Open
   API on demand and cached in `DATA_DIR/chart.db`; scrolling back loads older history; without the Open API the scanner's
-  bars are resampled with broker-aligned buckets), live quotes for all 46 markets, the analysis checklist + score (from the
+  bars are resampled with broker-aligned buckets; the response carries `synced` = last Open API refresh, so candles closed
+  before it are final), live quotes for all 46 markets (polled each second), `GET /stream/{sym}` — server-sent events
+  with every new spot quote of one market (≤ 10/s) and its forming 1-minute bar built from every tick (`OpenAPIClient.quote`;
+  streams end after 10 min and the browser reconnects), the analysis checklist + score (from the
   sweep / order-block / PB boards and live MMXM/PDS/PBT setups), per-user drawings and preferences, AI review.
 - **AI review** (`ai.py`): off until `ICTSCAN_AI_PROVIDER` (openai | anthropic | azure), `ICTSCAN_AI_KEY` and optionally
   `ICTSCAN_AI_MODEL`/`ICTSCAN_AI_URL`/`ICTSCAN_AI_DAILY` are set in `deploy/.env`. Sends candles, checklist and drawings only.
@@ -127,7 +130,9 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   price axis to stretch it (double-click = auto), drag the time axis to zoom (double-click = reset), arrow keys /
   +/− / Home; crosshair with optional magnet (OHLC snap) and per-pane values; HTML legend (OHLC, change vs previous
   close, EMA and volume values); go to date (New York time, loads older history as needed); older history loads
-  when scrolling to the left edge (1,500 bars per request); live forming candle from the quote stream; PNG download
+  when scrolling to the left edge (1,500 bars per request); live forming candle from the open market's quote stream
+  (`useLiveQuote`; the 1 s poll is the fallback) with the server's tick-exact 1-minute high/low (`lib/liveBars.ts`), and
+  every 20 s the broker's newest 3 candles replace / widen ours (`reconcile`); PNG download
   and copy-to-clipboard with the legend drawn in; full screen. Settings in `localStorage` (`nova.view`, `nova.ind`).
   Panes never take more than half the chart height; on screens ≤ 900 px the chart keeps at least 360 px.
 - **Phase 2 — drawing tools on Nova (2026-12-20).** Trend line, ray, extended line, arrow, horizontal line / ray,
@@ -189,7 +194,8 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   `terminal/src/chart/nova/nova_chart.wasm`; `novaChart.ts` blits frames into a canvas, the crosshair is a cheap
   overlay canvas. Test page `#/chart-lab`.
 - Server: `nova-shot < request.json > chart.png` (Docker stage `chart` → `/app/bin/nova-shot`, `ICTSCAN_SHOT_BIN`);
-  panels accept `style`, `lines` and `panes` too; `nova-shot --bench` for timings.
+  panels accept `style`, `lines` and `panes` too; `nova-shot --bench` for timings, `nova-shot --bench spec.json` times a
+  real single-chart request (pan frames and live-tick frames).
 - Measured: 3200×1800 (Retina) frame 7.8 ms native / ≈ 8 ms WebAssembly steady state (1500×900 in the browser:
   ~2 ms + 0.5 ms blit); PNG (fast compression) 14 ms; a 1m screenshot on the droplet 39 ms end to end.
   Tests: `cargo test --release` in `chart/` (calendar/NY offsets, ticks/formatting, pan direction + zoom anchor,

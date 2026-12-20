@@ -186,6 +186,7 @@ class OpenAPIClient:
         self.broken = None
         self.quotes = {}          # symbol → {"bid", "ask", "t"} from live spot events
         self.live_bars = {}       # symbol → forming M5 bar built from spot bids
+        self.live_m1 = {}         # symbol → forming M1 bar from every spot bid (the chart's exact live wicks)
         self.quote_lock = threading.Lock()
         self.spot_symbols = set()
         self.subscribed = set()
@@ -274,17 +275,24 @@ class OpenAPIClient:
             q["t"] = now.isoformat()
             if q["bid"] is None:
                 return
-            start = int(now.timestamp()) // 300 * 300
-            bar = self.live_bars.get(name)
-            if bar is None or bar["time"] != start:
-                self.live_bars[name] = {"time": start, "open": q["bid"], "high": q["bid"], "low": q["bid"], "close": q["bid"]}
-            else:
-                bar["high"], bar["low"], bar["close"] = max(bar["high"], q["bid"]), min(bar["low"], q["bid"]), q["bid"]
+            for bars, secs in ((self.live_bars, 300), (self.live_m1, 60)):
+                start = int(now.timestamp()) // secs * secs
+                bar = bars.get(name)
+                if bar is None or bar["time"] != start:
+                    bars[name] = {"time": start, "open": q["bid"], "high": q["bid"], "low": q["bid"], "close": q["bid"]}
+                else:
+                    bar["high"], bar["low"], bar["close"] = max(bar["high"], q["bid"]), min(bar["low"], q["bid"]), q["bid"]
 
     def live(self):
         """Copy of the latest quotes and forming M5 bars (empty when no spot data has arrived)."""
         with self.quote_lock:
             return {s: {**q, "bar": dict(self.live_bars[s]) if s in self.live_bars else None} for s, q in self.quotes.items()}
+
+    def quote(self, symbol):
+        """One market's latest quote with its forming M1 bar (None before its first spot event)."""
+        with self.quote_lock:
+            q = self.quotes.get(symbol)
+            return {**q, "m1": dict(self.live_m1[symbol]) if symbol in self.live_m1 else None} if q else None
 
     def _send(self, pt, payload, mid=None):
         if pt not in ALLOWED_REQUESTS:
