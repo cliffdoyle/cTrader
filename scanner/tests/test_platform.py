@@ -107,6 +107,16 @@ class AlertAndBacktestTests(unittest.TestCase):
             self.assertEqual((t["entry"], t["exit"], t["outcome"]), (10.0, 16.0, "target"))
             self.assertAlmostEqual(t["r"], (6 - 0.00017) / (2 + 0.00002), places=9)  # stop = range low − spread; minus round-trip cost
 
+    def test_ifvg_one_minute_filter_keeps_only_the_windows_and_their_lead_in(self):
+        from ictscan.backtests import near_ifvg_window
+        dec = 1797292800  # 2026-12-15 00:00 UTC (New York = UTC−5)
+        self.assertTrue(near_ifvg_window(dec + 10 * 3600 + 30 * 60))       # 05:30 NY: 3 h before the 08:30 window
+        self.assertFalse(near_ifvg_window(dec + 10 * 3600 + 29 * 60))      # 05:29 NY
+        self.assertFalse(near_ifvg_window(dec + 17 * 3600))                # 12:00 NY: window over
+        self.assertTrue(near_ifvg_window(dec + 22 * 3600))                 # 17:00 NY: 3 h before the Asian window
+        self.assertFalse(near_ifvg_window(dec + 21 * 3600 + 59 * 60))      # 16:59 NY
+        self.assertTrue(near_ifvg_window(1783987200 + 12 * 3600))          # 14 Jul 2026 08:00 EDT (UTC−4)
+
     def test_multi_timeframe_job_loads_each_timeframe_with_warm_up(self):
         from ictscan.accounts import Accounts
         from ictscan.backtests import Backtests, find_engine, validate

@@ -116,9 +116,9 @@ export type BtJob = {
     params: Record<string, unknown>; risk_pct: number; split_at: number | null };
   summary: BtStats | null; result?: BtResult | null;
 };
-export type ParamSpec = { label: string; type: "number" | "int" | "bool" | "choice"; default: number | boolean | string; min?: number; max?: number; step?: number; choices?: string[]; labels?: string[] };
+export type ParamSpec = { label: string; type: "number" | "int" | "bool" | "choice"; default: number | boolean | string; min?: number; max?: number; step?: number; choices?: string[]; labels?: string[]; help?: string };
 export type BtStrategy = {
-  name: string; about: string; params: Record<string, ParamSpec>;
+  name: string; about: string; params: Record<string, ParamSpec>; guide?: string[]; tested?: string;
   /** multi-timeframe strategies: timeframe → warm-up days (the last one is the fill timeframe) */
   tfs?: Record<string, number>; tf_label?: string; defaults?: { symbols: string[]; start: string; split: string };
 };

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, FlaskConical, Loader2, Play, Trash2, X, Zap } from "lucide-react";
+import { ArrowLeft, BookOpen, ChevronDown, ChevronLeft, ChevronRight, FlaskConical, Info, Loader2, Play, Trash2, X, Zap } from "lucide-react";
 import { CandlestickSeries, ColorType, LineStyle, createChart, createSeriesMarkers, type UTCTimestamp } from "lightweight-charts";
 import { api } from "../api";
 import type { Bar, BtJob, BtMeta, BtResult, BtStats, BtStrategy, BtTrade, SymbolInfo } from "../types";
@@ -35,6 +35,67 @@ const statRows = (s: BtStats): [string, string, string?][] => [
   ["Max drawdown", `${s.max_dd_pct.toFixed(1)}%`, "down"],
   ["Trades", s.trades.toLocaleString()],
 ];
+
+/* ---------- explanations ---------- */
+const GENERAL = {
+  strategy: "The set of rules the engine applies to every candle. Each strategy is explained in the guide below the form.",
+  name: "Optional label for the result card. Left empty, the name is built from the strategy and its main settings.",
+  tf: "The candles the strategy reads AND checks fills on. Smaller timeframes = more setups and more precise fills, but more data.",
+  tfFixed: "Multi-timeframe strategies always read the same timeframes, so there is nothing to choose.",
+  period: "The period tested. The same rules and settings run on every candle from From to To — nothing is learnt or changed along the way. More years = more trades = a more trustworthy answer.",
+  split: "Does NOT change any trade. It only sorts the finished trades into two groups: before this date (in sample — the years you tune settings on) and from it on (out of sample — the check). A real edge stays positive in both.",
+  risk: "How much of the starting balance each trade risks (= 1R). Results are added up, not compounded, so this only scales the % figures — it never changes which trades happen.",
+  markets: "Every chosen market is tested with the same settings and the results are combined. Each market's spread and commission are included.",
+};
+
+function Help({ text, side = "left" }: { text: string; side?: "left" | "right" }) {
+  return (
+    <span className={`help ${side}`} tabIndex={0} role="button" aria-label={text} onClick={(e) => e.preventDefault()}>
+      <Info size={12} />
+      <span className="help-pop" role="tooltip">{text}</span>
+    </span>
+  );
+}
+
+function Guide({ ref, strat, open, onToggle }: { ref: React.Ref<HTMLElement>; strat: BtStrategy; open: boolean; onToggle: () => void }) {
+  return (
+    <section ref={ref} id="bt-guide" className="card guide">
+      <header className="card-head">
+        <span><BookOpen size={12} /> Guide · {strat.name.split(" (")[0]}</span>
+        <button className="ghost-btn small" onClick={onToggle}>{open ? "Hide" : "Show"} guide <ChevronDown size={13} className={open ? "flip" : ""} /></button>
+      </header>
+      {open && (
+        <div className="guide-grid">
+          <div>
+            <h4>How it works</h4>
+            <p className="guide-about">{strat.about}</p>
+            {strat.guide && <ol className="guide-steps">{strat.guide.map((g, i) => <li key={i}>{g}</li>)}</ol>}
+            {strat.tested && <p className="guide-tested"><b>Tested so far:</b> {strat.tested}</p>}
+            <h4>Reading the result</h4>
+            <ul className="guide-notes">
+              <li><b>R</b> = the amount risked on a trade. +2R = won twice the risk; −1R = a full stop-out. Costs are already taken off.</li>
+              <li><b>Profit factor</b> = money won ÷ money lost. Below 1 loses; 1.3+ is the bar a strategy should clear.</li>
+              <li><b>Avg trade</b> is the key number: aim for +0.15R or more, on 200+ trades, in sample AND out of sample.</li>
+              <li><b>Max drawdown</b> = the deepest fall from a peak. Prop firms usually stop you at about 10%.</li>
+              <li><b>Monte Carlo</b> reshuffles the same trades 10,000 times to show how bad the drawdown could have been with a different order of wins and losses.</li>
+            </ul>
+          </div>
+          <div>
+            <h4>Settings explained</h4>
+            <dl className="guide-settings">
+              {Object.entries(strat.params).map(([k, p]) => (
+                <div key={k}><dt>{p.label} <em>default {p.type === "choice" ? p.labels?.[p.choices!.indexOf(String(p.default))] ?? String(p.default) : p.type === "bool" ? (p.default ? "on" : "off") : String(p.default)}</em></dt><dd>{p.help}</dd></div>
+              ))}
+              <div><dt>From / To</dt><dd>{GENERAL.period}</dd></div>
+              <div><dt>Out-of-sample from</dt><dd>{GENERAL.split}</dd></div>
+              <div><dt>Risk per trade %</dt><dd>{GENERAL.risk}</dd></div>
+            </dl>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
 
 /* ---------- list + new backtest ---------- */
 function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: SymbolInfo[]; onStarted: (id: string) => void }) {

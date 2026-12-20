@@ -466,7 +466,7 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .sym-groups { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; max-height: 300px; overflow-y: auto; padding-right: 4px; }
 .sym-groups em { font-style: normal; font-size: 9.5px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); display: block; margin-bottom: 4px; }
 .params { display: flex; flex-direction: column; gap: 6px; }
-.param { display: grid; grid-template-columns: 1fr 96px; align-items: center; gap: 8px; font-size: 12px; }
+.param { display: grid; grid-template-columns: 1fr 132px; align-items: center; gap: 8px; font-size: 12px; }
 .param input, .param select { padding: 5px 8px; }
 .param.bool input { width: 18px; justify-self: end; accent-color: var(--ink); }
 .bt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 14px; }
@@ -572,3 +572,36 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .modal-grid b { font-size: 13px; font-variant-numeric: tabular-nums; }
 @media (max-width: 1200px) { .bt-form { grid-template-columns: 1fr 1fr; } .kpis { grid-template-columns: repeat(4, 1fr); } }
 @media (max-width: 900px) { .bt-form, .alerts-grid { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, 1fr); } .modal-grid { grid-template-columns: repeat(2, 1fr); } }
+
+/* help tooltips + strategy guide */
+.help { position: relative; display: inline-flex; vertical-align: -2px; margin-left: 5px; color: var(--dim); cursor: help; outline: none; }
+.help:hover, .help:focus { color: var(--gold-deep); }
+.help-pop { position: absolute; top: calc(100% + 8px); left: -10px; z-index: 30; width: 280px; padding: 10px 12px; border-radius: 11px;
+  background: var(--ink); color: var(--ink-text); box-shadow: var(--shadow-lg); font-size: 12px; font-weight: 500; line-height: 1.45;
+  letter-spacing: 0; text-transform: none; white-space: normal; opacity: 0; visibility: hidden; transform: translateY(-3px);
+  transition: opacity 0.14s, transform 0.14s, visibility 0.14s; pointer-events: none; }
+.help.right .help-pop { left: auto; right: -10px; }
+.help:hover .help-pop, .help:focus .help-pop { opacity: 1; visibility: visible; transform: none; }
+.card.guide { margin-bottom: 18px; }
+.card.guide .card-head > span { display: inline-flex; align-items: center; gap: 6px; }
+.card.guide .card-head .ghost-btn { margin-left: auto; height: 26px; font-size: 11.5px; }
+.card.guide .flip { transform: rotate(180deg); }
+.guide-grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 28px; padding-top: 4px; }
+.guide-grid h4 { margin: 0 0 8px; font-size: 10px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); }
+.guide-grid h4:not(:first-child) { margin-top: 18px; }
+.guide-about { margin: 0 0 10px; font-size: 13px; line-height: 1.5; color: var(--text); }
+.guide-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 8px; }
+.guide-steps li { counter-increment: step; position: relative; padding-left: 30px; font-size: 12.5px; line-height: 1.5; color: var(--text); }
+.guide-steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 20px; height: 20px; border-radius: 99px;
+  display: grid; place-items: center; background: var(--gold-soft); color: var(--gold-deep); font-size: 10.5px; font-weight: 800; }
+.guide-tested { margin: 12px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--sunk); font-size: 12px; color: var(--muted); }
+.guide-tested b { color: var(--text); }
+.guide-notes { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.guide-notes b { color: var(--text); }
+.guide-settings { margin: 0; display: flex; flex-direction: column; }
+.guide-settings > div { padding: 9px 0; border-bottom: 1px solid var(--line); }
+.guide-settings > div:last-child { border-bottom: 0; }
+.guide-settings dt { font-size: 12.5px; font-weight: 700; color: var(--text); display: flex; justify-content: space-between; gap: 10px; }
+.guide-settings dt em { font-style: normal; font-size: 11px; font-weight: 600; color: var(--dim); white-space: nowrap; }
+.guide-settings dd { margin: 3px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+@media (max-width: 1000px) { .guide-grid { grid-template-columns: 1fr; } }
