@@ -13,9 +13,10 @@
 //!           colours "#rrggbb" or "#rrggbbaa".
 //! `nova-shot --bench` renders a synthetic 5,000-bar chart 50 times and prints the timing.
 
-use nova_chart::chart::Overlay;
 use nova_chart::text::{Fonts, Weight};
-use nova_chart::theme::{Rgba, DARK, LIGHT};
+use nova_chart::series::Style;
+use nova_chart::spec::{color, overlay, pane, series, LineSpec, Ov, PaneSpec};
+use nova_chart::theme::{DARK, LIGHT};
 use nova_chart::{Bar, Chart};
 use serde::Deserialize;
 use std::io::{Read, Write};
@@ -26,23 +27,6 @@ struct View {
     to: i64,
     #[serde(default = "six")]
     margin: f32,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-enum Ov {
-    Band { t0: i64, t1: i64, fill: String, #[serde(default)] label: Option<String> },
-    Rect {
-        t0: i64, t1: i64, p0: f64, p1: f64, fill: String, #[serde(default)] stroke: Option<String>,
-        #[serde(default)] label: Option<String>, #[serde(default = "yes")] fit: bool,
-    },
-    Hline {
-        p: f64, #[serde(default)] t0: Option<i64>, #[serde(default)] t1: Option<i64>, color: String, #[serde(default)] dash: bool,
-        #[serde(default = "one")] width: f32, #[serde(default)] label: Option<String>, #[serde(default)] tag: bool,
-        #[serde(default = "yes")] fit: bool,
-    },
-    Line { t0: i64, p0: f64, t1: i64, p1: f64, color: String, #[serde(default = "onehalf")] width: f32, #[serde(default)] dash: bool },
-    Marker { t: i64, p: f64, text: String, color: String, #[serde(default)] below: bool },
 }
 
 #[derive(Deserialize)]
@@ -63,6 +47,13 @@ struct Panel {
     fade_after: Option<i64>,
     #[serde(default)]
     overlays: Vec<Ov>,
+    #[serde(default)]
+    lines: Vec<LineSpec>,
+    #[serde(default)]
+    panes: Vec<PaneSpec>,
+    /// 0 candles · 1 hollow · 2 bars · 3 line · 4 area · 5 baseline · 6 Heikin Ashi
+    #[serde(default)]
+    style: u32,
     #[serde(default = "onef")]
     weight: f32,
 }
@@ -90,40 +81,14 @@ struct Req {
 fn six() -> f32 {
     6.0
 }
-fn one() -> f32 {
-    1.0
-}
 fn onef() -> f32 {
     1.0
-}
-fn onehalf() -> f32 {
-    1.5
 }
 fn two() -> usize {
     2
 }
 fn yes() -> bool {
     true
-}
-
-fn color(s: &str) -> Rgba {
-    let h = s.trim_start_matches('#');
-    let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2).unwrap_or("ff"), 16).unwrap_or(255);
-    Rgba { r: byte(0), g: byte(2), b: byte(4), a: if h.len() >= 8 { byte(6) } else { 255 } }
-}
-
-fn overlay(o: Ov) -> Overlay {
-    match o {
-        Ov::Band { t0, t1, fill, label } => Overlay::Band { t0, t1, fill: color(&fill), label },
-        Ov::Rect { t0, t1, p0, p1, fill, stroke, label, fit } => {
-            Overlay::Rect { t0, t1, p0, p1, fill: color(&fill), stroke: stroke.as_deref().map(color), label, fit }
-        }
-        Ov::Hline { p, t0, t1, color: c, dash, width, label, tag, fit } => {
-            Overlay::HLine { p, t0, t1, color: color(&c), dash, width, label, tag, fit }
-        }
-        Ov::Line { t0, p0, t1, p1, color: c, width, dash } => Overlay::Line { t0, p0, t1, p1, color: color(&c), width, dash },
-        Ov::Marker { t, p, text, color: c, below } => Overlay::Marker { t, p, text, color: color(&c), below },
-    }
 }
 
 /// One panel rendered at (w, h) CSS px.
@@ -137,6 +102,9 @@ fn render_panel(p: Panel, w: f32, h: f32, dpr: f32, dark: bool) -> Chart {
     c.fade_after = p.fade_after;
     c.set_bars(p.bars.iter().map(|r| Bar { t: r[0] as i64, o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }).collect(), p.tf_secs);
     c.overlays = p.overlays.into_iter().map(overlay).collect();
+    c.lines = p.lines.into_iter().map(series).collect();
+    c.panes = p.panes.into_iter().map(pane).collect();
+    c.style = Style::from_u32(p.style);
     if let Some(v) = p.view {
         c.fit_time(v.from, v.to, v.margin);
     }

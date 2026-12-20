@@ -410,7 +410,8 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 @media (max-width: 900px) {
   .side { display: none; }
   .term { grid-template-columns: minmax(0, 1fr); overflow-y: auto; padding: 10px; }
-  .chart-col { height: 78vh; }
+  .chart-col { height: auto; }
+  .chart-card { flex: none; height: max(360px, 62vh); }
   .term-side { overflow: visible; }
   .cards.two { grid-template-columns: 1fr; }
   .vote-pill .vote-bar, .vote-pill .vote-pct { display: none; }
@@ -658,3 +659,18 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .lab-bar-fill.neg { opacity: 0.55; }
 .lab-bar-val { position: absolute; top: 0; left: calc(50% + 3px); font-size: 9.5px; line-height: 16px; color: var(--text); font-variant-numeric: tabular-nums; text-shadow: 0 0 3px var(--sunk); }
 .lab-bar-val.left { left: auto; right: calc(50% + 3px); }
+
+/* Nova chart (Rust/WebAssembly engine) on the Terminal */
+.nova-el { touch-action: none; user-select: none; outline: none; cursor: crosshair; }
+.nova-el canvas { position: absolute; inset: 0; display: block; }
+.nova-overlay { pointer-events: none; }
+.legend-ema { font-weight: 600; }
+.legend-ema b { font-weight: 550; color: var(--text); margin-left: 3px; }
+.pane-legend { left: 14px; gap: 6px; }
+.pane-legend b { font-weight: 550; }
+.chart-toast { position: absolute; z-index: 6; top: 12px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--ink-text); padding: 5px 12px; border-radius: 99px; font-size: 12px; font-weight: 600; pointer-events: none; }
+.scale-pill button, .engine-pill button { padding: 0 9px; }
+.goto-menu { display: flex; flex-direction: column; gap: 8px; min-width: 250px; padding: 12px; }
+.goto-menu .goto-row { display: flex; gap: 6px; }
+.menu-item.on { background: var(--sunk); font-weight: 600; }
+.nova-note { margin-left: 4px; }

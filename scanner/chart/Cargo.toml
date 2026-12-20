@@ -14,8 +14,9 @@ required-features = ["native"]
 
 [features]
 default = ["native"]
-native = ["dep:serde", "dep:serde_json", "dep:png"]
-wasm = []
+native = ["spec", "dep:png"]
+spec = ["dep:serde", "dep:serde_json"]
+wasm = ["spec"]
 
 [dependencies]
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
@@ -29,3 +30,4 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+strip = true

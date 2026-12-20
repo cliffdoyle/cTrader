@@ -3,6 +3,7 @@ import { Flag } from "lucide-react";
 import { api } from "../api";
 import type { AIStatus, Analysis, CheckItem, Highlight, PriceAlert, Quote, ScanRow, SymbolInfo, TF } from "../types";
 import { ChartPanel } from "../components/chart/ChartPanel";
+import { NovaChartPanel } from "../components/chart/NovaChartPanel";
 import type { Drawing, DrawingLayer } from "../components/chart/drawings";
 import { SymbolPicker } from "../components/SymbolPicker";
 import { SetupCard } from "../components/panels/SetupCard";
@@ -27,6 +28,8 @@ export function Terminal({ symbols, quotes, ai }: { symbols: SymbolInfo[]; quote
   const [aiOpen, setAiOpen] = useState(false);
   const [alerts, setAlerts] = useState<PriceAlert[]>([]);
   const layerRef = useRef<DrawingLayer | null>(null);
+  const [engine, setEngine] = useState<"classic" | "nova">(() => (localStorage.getItem("nova.engine") === "nova" ? "nova" : "classic"));
+  useEffect(() => localStorage.setItem("nova.engine", engine), [engine]);
 
   const loadAlerts = useCallback(() => {
     api.get<{ alerts: PriceAlert[] }>("/alerts").then((r) => setAlerts(r.alerts)).catch(() => {});
@@ -100,25 +103,34 @@ export function Terminal({ symbols, quotes, ai }: { symbols: SymbolInfo[]; quote
   if (!sym) return <div className="page"><div className="empty">Loading markets…</div></div>;
   const liveCount = Object.values(quotes).filter((q) => q.live).length;
 
+  const engineToggle = (
+    <div className="tf-pill engine-pill" title="Chart engine: Classic (lightweight-charts, drawing tools) or Nova (Rust/WebAssembly, phase 1)">
+      <button className={engine === "classic" ? "on" : ""} onClick={() => setEngine("classic")}>Classic</button>
+      <button className={engine === "nova" ? "on" : ""} onClick={() => setEngine("nova")}>Nova β</button>
+    </div>
+  );
+  const panelProps = {
+    sym, tf, setTf, quote: quotes[sym.symbol], highlight, onSelection, onDrawings,
+    aiOpen, onAI: () => setAiOpen((v) => !v), alerts, headExtra: engineToggle,
+    left: (
+      <>
+        <SymbolPicker symbols={symbols} quotes={quotes} current={sym} onPick={setSymbol} favs={favs} toggleFav={toggleFav} />
+        <button className={`icon-pill flag ${flags.includes(sym.symbol) ? "on" : ""}`} title="Flag this market (shows in the scanner card)"
+          onClick={() => toggleFlag(sym.symbol)}><Flag size={15} /></button>
+      </>
+    ),
+    overlay: aiOpen && (
+      <AIReviewPanel status={ai} symbol={sym.symbol} tf={tf} tfLabel={TF_LABEL[tf]} analysis={analysis} drawings={drawings}
+        active={activeCheck} onPick={pickCheck} onClose={() => setAiOpen(false)} />
+    ),
+    bottomRight: <CommunityVote symbol={sym.symbol} />,
+  };
+
   return (
     <div className="term">
-      <ChartPanel
-        sym={sym} tf={tf} setTf={setTf} quote={quotes[sym.symbol]} highlight={highlight}
-        onSelection={onSelection} onDrawings={onDrawings} layerRef={layerRef}
-        aiOpen={aiOpen} onAI={() => setAiOpen((v) => !v)} alerts={alerts} onAlertAt={alertAt}
-        left={
-          <>
-            <SymbolPicker symbols={symbols} quotes={quotes} current={sym} onPick={setSymbol} favs={favs} toggleFav={toggleFav} />
-            <button className={`icon-pill flag ${flags.includes(sym.symbol) ? "on" : ""}`} title="Flag this market (shows in the scanner card)"
-              onClick={() => toggleFlag(sym.symbol)}><Flag size={15} /></button>
-          </>
-        }
-        overlay={aiOpen && (
-          <AIReviewPanel status={ai} symbol={sym.symbol} tf={tf} tfLabel={TF_LABEL[tf]} analysis={analysis} drawings={drawings}
-            active={activeCheck} onPick={pickCheck} onClose={() => setAiOpen(false)} />
-        )}
-        bottomRight={<CommunityVote symbol={sym.symbol} />}
-      />
+      {engine === "nova"
+        ? <NovaChartPanel {...panelProps} />
+        : <ChartPanel {...panelProps} layerRef={layerRef} onAlertAt={alertAt} />}
       <aside className="term-side">
         <SetupCard data={analysis} loading={aLoading} active={activeCheck} onPick={pickCheck} onRefresh={loadAnalysis} />
         <ScannerCard rows={scan} flags={flags} current={sym.symbol} onPick={setSymbol} live={liveCount} />

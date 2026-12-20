@@ -86,6 +86,7 @@ type Props = {
   onDrawings: (items: Drawing[]) => void;
   layerRef: React.MutableRefObject<DrawingLayer | null>;
   left: ReactNode;
+  headExtra?: ReactNode;
   overlay?: ReactNode;
   bottomRight?: ReactNode;
   aiOpen: boolean;
@@ -94,7 +95,7 @@ type Props = {
   onAlertAt?: (price: number) => void;
 };
 
-export function ChartPanel({ sym, tf, setTf, quote, highlight, onSelection, onDrawings, layerRef, left, overlay, bottomRight, aiOpen, onAI, alerts, onAlertAt }: Props) {
+export function ChartPanel({ sym, tf, setTf, quote, highlight, onSelection, onDrawings, layerRef, left, headExtra, overlay, bottomRight, aiOpen, onAI, alerts, onAlertAt }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const elRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -424,6 +425,7 @@ export function ChartPanel({ sym, tf, setTf, quote, highlight, onSelection, onDr
         <span className={`live-price ${quote?.live ? "on" : ""}`}>
           <i />{quote?.live ? "Live" : "Delayed"} <b>{fmtPrice(quote?.bid, sym.digits)}</b>
         </span>
+        {headExtra}
         <div className="grow" />
         {loading && <Loader2 size={15} className="spin muted" />}
         <span className="chip">{saved === "saving" ? "Saving…" : <><Check size={12} /> Saved</>}</span>

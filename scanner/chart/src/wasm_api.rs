@@ -3,6 +3,8 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::chart::{Bar, Chart};
+use crate::series::{ScaleMode, Style};
+use crate::spec;
 
 #[no_mangle]
 pub extern "C" fn nc_alloc(len: usize) -> *mut u8 {
@@ -77,13 +79,92 @@ pub unsafe extern "C" fn nc_px_height(c: *mut Chart) -> u32 {
     (*c).px_height()
 }
 
-/// Crosshair readout as UTF-8 JSON; returns its length, the bytes are at `nc_info_ptr`.
+/// Crosshair readout as UTF-8 JSON; returns its length, the bytes are at `nc_info_ptr`. `magnet` snaps y to the bar's OHLC.
 #[no_mangle]
-pub unsafe extern "C" fn nc_info(c: *mut Chart, x: f32, y: f32) -> usize {
-    (*c).info(x, y).len()
+pub unsafe extern "C" fn nc_info(c: *mut Chart, x: f32, y: f32, magnet: u32) -> usize {
+    (*c).info(x, y, magnet != 0).len()
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn nc_info_ptr(c: *mut Chart) -> *const u8 {
     (*c).last_info().as_ptr()
+}
+
+/// 0 candles · 1 hollow · 2 bars · 3 line · 4 area · 5 baseline · 6 Heikin Ashi
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_style(c: *mut Chart, style: u32) {
+    (*c).style = Style::from_u32(style);
+}
+
+/// mode 0 normal · 1 log · 2 percent
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_scale(c: *mut Chart, mode: u32, inverted: u32) {
+    (*c).mode = ScaleMode::from_u32(mode);
+    (*c).inverted = inverted != 0;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_flags(c: *mut Chart, session_breaks: u32, legend: u32, show_last: u32) {
+    (*c).session_breaks = session_breaks != 0;
+    (*c).legend = legend != 0;
+    (*c).show_last = show_last != 0;
+}
+
+/// Bar the drawn legend describes; −1 = the last bar.
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_hover(c: *mut Chart, i: i32) {
+    (*c).hover = (i >= 0).then_some(i as usize);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_stretch_price(c: *mut Chart, dy: f32) {
+    (*c).stretch_price(dy);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_pan_price(c: *mut Chart, dy: f32) {
+    (*c).pan_price(dy);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_reset_scale(c: *mut Chart) {
+    (*c).reset_scale();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_reset_view(c: *mut Chart) {
+    (*c).reset_view();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_auto_scale(c: *mut Chart) -> u32 {
+    (*c).auto_scale as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_scroll_to(c: *mut Chart, t: f64) {
+    (*c).scroll_to_time(t as i64);
+}
+
+/// Fractional index of the bar at the left edge (load older history when it gets close to 0).
+#[no_mangle]
+pub unsafe extern "C" fn nc_first_visible(c: *mut Chart) -> f64 {
+    (*c).index_at(0.0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_update_last(c: *mut Chart, t: f64, o: f64, h: f64, l: f64, cl: f64, v: f64) {
+    (*c).update_last(Bar { t: t as i64, o, h, l, c: cl, v });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_pane_height(c: *mut Chart, k: u32, h: f32) {
+    (*c).set_pane_height(k as usize, h);
+}
+
+/// Overlays, line series and panes as JSON (see `spec::Layers`); returns 1 when it parsed.
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_layers(c: *mut Chart, ptr: *const u8, len: usize) -> u32 {
+    let s = std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap_or("");
+    spec::apply_json(&mut *c, s).is_ok() as u32
 }

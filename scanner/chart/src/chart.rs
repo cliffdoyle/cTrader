@@ -5,6 +5,7 @@
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform};
 
 use crate::scale::{fmt_price, nice_ticks, step_digits};
+use crate::series::{fmt_compact, heikin_ashi, Pane, PaneKind, ScaleMode, Series, Style};
 use crate::text::{Fonts, Weight};
 use crate::theme::{Rgba, Theme, DARK, LIGHT};
 use crate::time::{civil_from_days, ny_local, trading_clock, DAY, MONTHS, WEEKDAYS};
@@ -35,11 +36,20 @@ pub enum Overlay {
     Marker { t: i64, p: f64, text: String, color: Rgba, below: bool },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Back,
+    Front,
+    Tags,
+}
+
 pub const AXIS_W: f32 = 72.0;
 pub const AXIS_H: f32 = 28.0;
 const FONT: f32 = 11.5;
 const MIN_SPACING: f32 = 0.5;
 const MAX_SPACING: f32 = 80.0;
+/// Share of the height the panes under the chart may take together.
+const PANES_MAX: f32 = 0.5;
 
 pub struct Chart {
     pub w: f32,
@@ -61,10 +71,27 @@ pub struct Chart {
     pub fade_after: Option<i64>,
     /// Extra text in the legend after symbol · timeframe.
     pub title: String,
+    pub style: Style,
+    pub mode: ScaleMode,
+    pub inverted: bool,
+    /// Price range follows the visible bars; off after the user stretches or drags the price scale.
+    pub auto_scale: bool,
+    /// Dotted 17:00 New York day breaks on intraday charts.
+    pub session_breaks: bool,
+    /// Legend drawn into the frame (screenshots, exports); the browser chart shows an HTML legend instead.
+    pub legend: bool,
+    /// Bar the legend describes (crosshair); None = the last bar.
+    pub hover: Option<usize>,
+    /// Line series on the main chart (moving averages), scaled with the price.
+    pub lines: Vec<Series>,
+    /// Panes under the main chart (volume, oscillators).
+    pub panes: Vec<Pane>,
     pm: Pixmap,
     fonts: Fonts,
     lo: f64,
     hi: f64,
+    pct_base: f64,
+    shown: Vec<Bar>,
     info: String,
 }
 
@@ -110,8 +137,10 @@ impl Chart {
         let pm = Pixmap::new(((w * dpr).round() as u32).max(1), ((h * dpr).round() as u32).max(1)).expect("pixmap");
         Chart {
             w, h, dpr, bars: Vec::new(), tf_secs: 300, symbol: String::new(), digits: 2, spacing: 8.0, right_offset: 5.0,
-            theme: LIGHT, overlays: Vec::new(), show_last: true, fade_after: None, title: String::new(), pm, fonts: Fonts::new(), lo: 0.0,
-            hi: 1.0, info: String::new(),
+            theme: LIGHT, overlays: Vec::new(), show_last: true, fade_after: None, title: String::new(), style: Style::Candles,
+            mode: ScaleMode::Normal, inverted: false, auto_scale: true, session_breaks: true, legend: true, hover: None,
+            lines: Vec::new(), panes: Vec::new(), pm, fonts: Fonts::new(), lo: 0.0, hi: 1.0, pct_base: 1.0, shown: Vec::new(),
+            info: String::new(),
         }
     }
 
@@ -144,8 +173,37 @@ impl Chart {
     fn plot_w(&self) -> f32 {
         (self.w - AXIS_W).max(10.0)
     }
-    fn plot_h(&self) -> f32 {
+    /// Height of everything above the time axis: the main chart plus the panes.
+    fn total_h(&self) -> f32 {
         (self.h - AXIS_H).max(10.0)
+    }
+    /// Height of the main (price) chart.
+    fn plot_h(&self) -> f32 {
+        (self.total_h() - self.panes.iter().map(|p| p.height).sum::<f32>()).max(10.0)
+    }
+    /// Top (CSS y) of pane `k`.
+    fn pane_top(&self, k: usize) -> f32 {
+        self.plot_h() + self.panes[..k].iter().map(|p| p.height).sum::<f32>()
+    }
+    /// Panes never take more than half the height: shrink them proportionally when the chart gets small.
+    fn fit_panes(&mut self) {
+        let (sum, max) = (self.panes.iter().map(|p| p.height).sum::<f32>(), self.total_h() * PANES_MAX);
+        if sum > max && sum > 0.0 {
+            for p in &mut self.panes {
+                p.height *= max / sum;
+            }
+        }
+    }
+    pub fn set_pane_height(&mut self, k: usize, h: f32) {
+        if k < self.panes.len() {
+            let others: f32 = self.panes.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, p)| p.height).sum();
+            self.panes[k].height = h.clamp(24.0, (self.total_h() * PANES_MAX - others).max(24.0));
+        }
+    }
+
+    /// Bar `i` as drawn (Heikin Ashi when that style is on).
+    fn bar_at(&self, i: usize) -> Bar {
+        if self.style == Style::HeikinAshi && self.shown.len() == self.bars.len() { self.shown[i] } else { self.bars[i] }
     }
 
     /// CSS x of bar `i`'s centre.
@@ -167,43 +225,185 @@ impl Chart {
         let b = (self.index_at(self.plot_w()).ceil() as i64 + 1).clamp(0, n - 1);
         (a <= b).then_some((a as usize, b as usize))
     }
-    pub fn y_of(&self, p: f64) -> f32 {
+    /// Price → scale space (log or percent of the first visible close).
+    fn tr(&self, p: f64) -> f64 {
+        match self.mode {
+            ScaleMode::Normal => p,
+            ScaleMode::Log => p.max(1e-12).ln(),
+            ScaleMode::Percent => (p / self.pct_base - 1.0) * 100.0,
+        }
+    }
+    fn untr(&self, s: f64) -> f64 {
+        match self.mode {
+            ScaleMode::Normal => s,
+            ScaleMode::Log => s.exp(),
+            ScaleMode::Percent => self.pct_base * (1.0 + s / 100.0),
+        }
+    }
+    /// CSS y of a scale-space value.
+    fn y_s(&self, s: f64) -> f32 {
         let ph = self.plot_h() as f64;
-        (ph - (p - self.lo) / (self.hi - self.lo) * ph) as f32
+        let f = (s - self.lo) / (self.hi - self.lo);
+        (if self.inverted { f * ph } else { ph - f * ph }) as f32
+    }
+    pub fn y_of(&self, p: f64) -> f32 {
+        self.y_s(self.tr(p))
     }
     pub fn price_at(&self, y: f32) -> f64 {
         let ph = self.plot_h() as f64;
-        self.lo + (ph - y as f64) / ph * (self.hi - self.lo)
+        let f = if self.inverted { y as f64 / ph } else { (ph - y as f64) / ph };
+        self.untr(self.lo + f * (self.hi - self.lo))
+    }
+    /// Price-axis text for a price: the price, or its percent change in percent mode.
+    fn axis_text(&self, p: f64, digits: usize) -> String {
+        if self.mode == ScaleMode::Percent {
+            let s = self.tr(p);
+            format!("{}{:.2}%", if s > 0.0 { "+" } else { "" }, s)
+        } else {
+            fmt_price(p, digits)
+        }
     }
 
     fn autoscale(&mut self) {
         let Some((a, b)) = self.visible() else { return };
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for bar in &self.bars[a..=b] {
-            lo = lo.min(bar.l);
-            hi = hi.max(bar.h);
+        let first = (self.index_at(0.0).ceil().max(0.0) as usize).min(self.bars.len() - 1);
+        self.pct_base = self.bar_at(first).c.max(1e-12);
+        if !self.auto_scale {
+            return;
         }
-        for o in &self.overlays {
-            let ps: &[f64] = match o {
-                Overlay::Rect { p0, p1, fit: true, .. } => &[*p0, *p1],
-                Overlay::HLine { p, fit: true, .. } => std::slice::from_ref(p),
-                Overlay::Line { p0, p1, .. } => &[*p0, *p1],
-                Overlay::Marker { p, .. } => std::slice::from_ref(p),
-                _ => &[],
-            };
-            for &p in ps {
-                if p.is_finite() {
-                    lo = lo.min(p);
-                    hi = hi.max(p);
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut add = |s: f64| {
+            if s.is_finite() {
+                lo = lo.min(s);
+                hi = hi.max(s);
+            }
+        };
+        let close_only = self.style.close_only();
+        for i in a..=b {
+            let bar = self.bar_at(i);
+            if close_only {
+                add(self.tr(bar.c));
+            } else {
+                add(self.tr(bar.l));
+                add(self.tr(bar.h));
+            }
+            for s in &self.lines {
+                if let Some(&v) = s.values.get(i) {
+                    add(self.tr(v));
                 }
             }
         }
+        // overlays count only where they overlap the visible bars (old swing markers must not widen the scale)
+        let (va, vb) = (self.bars[a].t, self.bars[b].t + self.tf_secs);
+        let seen = |t0: i64, t1: i64| t0.min(t1) <= vb && t0.max(t1) >= va;
+        for o in &self.overlays {
+            let ps: &[f64] = match o {
+                Overlay::Rect { p0, p1, fit: true, t0, t1, .. } if seen(*t0, *t1) => &[*p0, *p1],
+                Overlay::HLine { p, fit: true, t0, t1, .. } if seen(t0.unwrap_or(i64::MIN), t1.unwrap_or(i64::MAX)) => std::slice::from_ref(p),
+                Overlay::Line { p0, p1, t0, t1, .. } if seen(*t0, *t1) => &[*p0, *p1],
+                Overlay::Marker { p, t, .. } if seen(*t, *t) => std::slice::from_ref(p),
+                _ => &[],
+            };
+            for &p in ps {
+                add(self.tr(p));
+            }
+        }
         if !(hi > lo) {
-            hi = lo + 1.0;
+            hi = lo + if lo.is_finite() { lo.abs() * 1e-3 + 1e-9 } else { 1.0 };
+            if !lo.is_finite() {
+                lo = 0.0;
+            }
         }
         let pad = (hi - lo) * 0.1;
         self.lo = lo - pad;
         self.hi = hi + pad;
+    }
+
+    /// Value range of each pane over the visible bars.
+    fn autoscale_panes(&mut self, a: usize, b: usize) {
+        let mut panes = std::mem::take(&mut self.panes);
+        for p in &mut panes {
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            match &p.kind {
+                PaneKind::Volume => {
+                    lo = 0.0;
+                    let max = self.bars[a..=b].iter().map(|x| x.v).fold(0.0, f64::max);
+                    hi = if max > 0.0 { max * 1.12 } else { 0.0 }; // no volume: (0, 1) below, no label
+                }
+                PaneKind::Lines { lines, levels } => {
+                    for s in lines {
+                        for &v in s.values.get(a..=b.min(s.values.len().saturating_sub(1))).unwrap_or(&[]) {
+                            if v.is_finite() {
+                                lo = lo.min(v);
+                                hi = hi.max(v);
+                            }
+                        }
+                    }
+                    for &v in levels {
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                    let pad = (hi - lo) * 0.08;
+                    lo -= pad;
+                    hi += pad;
+                }
+            }
+            if !(hi > lo) {
+                (lo, hi) = (0.0, 1.0);
+            }
+            (p.lo, p.hi) = (lo, hi);
+        }
+        self.panes = panes;
+    }
+
+    /// Stretch the price scale (dragging the price axis; positive dy = down = more range).
+    pub fn stretch_price(&mut self, dy: f32) {
+        self.auto_scale = false;
+        let f = (dy as f64 * 0.006).exp();
+        let (mid, half) = ((self.lo + self.hi) / 2.0, (self.hi - self.lo) / 2.0 * f);
+        (self.lo, self.hi) = (mid - half, mid + half);
+    }
+
+    /// Move the price range with a vertical drag (only once the scale is manual, like TradingView).
+    pub fn pan_price(&mut self, dy: f32) {
+        if self.auto_scale {
+            return;
+        }
+        let d = dy as f64 / self.plot_h() as f64 * (self.hi - self.lo) * if self.inverted { -1.0 } else { 1.0 };
+        self.lo += d;
+        self.hi += d;
+    }
+
+    pub fn reset_scale(&mut self) {
+        self.auto_scale = true;
+    }
+
+    /// Default zoom with the newest bar near the right edge.
+    pub fn reset_view(&mut self) {
+        self.spacing = 8.0;
+        self.right_offset = 5.0;
+        self.auto_scale = true;
+        self.clamp_offset();
+    }
+
+    /// Centre the bar containing `t` (go to date).
+    pub fn scroll_to_time(&mut self, t: i64) {
+        if self.bars.is_empty() {
+            return;
+        }
+        let i = self.bars.partition_point(|b| b.t <= t).saturating_sub(1);
+        let n = self.bars.len() as f32;
+        self.right_offset = (self.plot_w() / 2.0 - self.spacing / 2.0) / self.spacing - (n - 1.0 - i as f32);
+        self.clamp_offset();
+    }
+
+    /// A live tick: updates the forming bar, or appends a new one (the view keeps its distance from the newest bar).
+    pub fn update_last(&mut self, bar: Bar) {
+        match self.bars.last_mut() {
+            Some(last) if last.t == bar.t => *last = bar,
+            Some(last) if last.t > bar.t => {}
+            _ => self.bars.push(bar),
+        }
     }
 
     fn clamp_offset(&mut self) {
@@ -214,7 +414,7 @@ impl Chart {
 
     /// Drag by `dx` CSS px (positive = drag right = older bars come into view).
     pub fn pan(&mut self, dx: f32) {
-        self.right_offset += dx / self.spacing;
+        self.right_offset -= dx / self.spacing;
         self.clamp_offset();
     }
 
@@ -290,31 +490,54 @@ impl Chart {
     }
 
     /// Renders the whole chart; returns RGBA pixels (device size).
+    /// Order: grids → main series and overlays → panes → axis strips (cover any bleed) → axis tags → legend.
     pub fn render(&mut self) -> &[u8] {
         let th = self.theme;
         self.pm.fill(th.bg.color());
         if self.bars.is_empty() {
             return self.pm.data();
         }
+        self.fit_panes();
+        self.shown = if self.style == Style::HeikinAshi { heikin_ashi(&self.bars) } else { Vec::new() };
         self.autoscale();
-        let (d, pw, ph) = (self.dpr, self.plot_w(), self.plot_h());
+        let (d, pw, ph, th_all) = (self.dpr, self.plot_w(), self.plot_h(), self.total_h());
         let px = |v: f32| (v * d).round();
         let font = FONT * d;
         let (a, b) = self.visible().unwrap();
-
-        // price grid + labels
-        let (ticks, step) = nice_ticks(self.lo, self.hi, ((ph / 46.0) as usize).max(2));
-        let digits = step_digits(step, 0);
+        self.autoscale_panes(a, b);
         let asc = self.fonts.ascent(font, Weight::Regular);
-        let last_y = self.y_of(self.bars.last().unwrap().c);
-        for &p in &ticks {
-            let y = px(self.y_of(p));
-            rect(&mut self.pm, 0.0, y, px(pw), d.round().max(1.0), th.grid);
-            if self.show_last && (self.y_of(p) - last_y).abs() < 16.0 {
-                continue; // under the last-price label
+        let hair = d.round().max(1.0);
+
+        // price ticks of the main chart (CSS y, label)
+        let n_ticks = ((ph / 46.0) as usize).max(2);
+        let mut ticks: Vec<(f32, String)> = Vec::new();
+        match self.mode {
+            ScaleMode::Percent => {
+                let (vals, step) = nice_ticks(self.lo, self.hi, n_ticks);
+                let dg = step_digits(step, 0).min(4);
+                for s in vals {
+                    ticks.push((self.y_s(s), format!("{}{:.*}%", if s > 0.0 { "+" } else { "" }, dg, s)));
+                }
             }
-            let s = fmt_price(p, digits);
-            self.fonts.draw(&mut self.pm, &s, px(pw + 9.0), y + asc * 0.36, font, Weight::Regular, th.text_dim);
+            _ => {
+                let (p0, p1) = (self.untr(self.lo), self.untr(self.hi));
+                let (vals, step) = nice_ticks(p0.min(p1), p0.max(p1), n_ticks);
+                let dg = step_digits(step, 0);
+                let mut last_y = f32::NAN;
+                for p in vals {
+                    let y = self.y_of(p);
+                    if (y - last_y).abs() < 18.0 {
+                        continue; // log scale bunches ticks at one end
+                    }
+                    last_y = y;
+                    ticks.push((y, fmt_price(p, dg)));
+                }
+            }
+        }
+        for (y, _) in &ticks {
+            if (0.0..=ph).contains(y) {
+                rect(&mut self.pm, 0.0, px(*y), px(pw), hair, th.grid);
+            }
         }
 
         // time grid + labels (labels placed by rank, highest first, no overlaps)
@@ -341,32 +564,127 @@ impl Chart {
             }
             placed.push((l, rr, i, r, s));
         }
-        for (_, _, i, r, s) in &placed {
+        for (_, _, i, _, _) in &placed {
             let x = px(self.x_of(*i as f64));
-            rect(&mut self.pm, x, 0.0, d.round().max(1.0), px(ph), th.grid);
-            let wgt = if *r >= 6 { Weight::SemiBold } else { Weight::Regular };
-            let tw = self.fonts.width(s, font, wgt);
-            let col = if *r >= 6 { th.text } else { th.text_dim };
-            self.fonts.draw(&mut self.pm, s, x - tw / 2.0, px(ph + 18.0), font, wgt, col);
+            rect(&mut self.pm, x, 0.0, hair, px(th_all), th.grid);
         }
 
-        // session breaks (17:00 New York) on intraday charts: dotted verticals
-        if self.tf_secs < DAY {
+        // session breaks (17:00 New York) on intraday charts: dotted verticals through every pane
+        if self.session_breaks && self.tf_secs < DAY {
             for &(i, r) in &ranks {
                 if r >= 6 && i > 0 {
                     let x = px(self.x_of(i as f64 - 0.5));
                     let mut y = 0.0;
-                    while y < px(ph) {
-                        rect(&mut self.pm, x, y, d.round().max(1.0), (2.0 * d).round(), th.session);
+                    while y < px(th_all) {
+                        rect(&mut self.pm, x, y, hair, (2.0 * d).round(), th.session);
                         y += (6.0 * d).round();
                     }
                 }
             }
         }
 
-        self.draw_overlays(false);
+        self.draw_overlays(Pass::Back);
+        self.draw_series(a, b);
+        for k in 0..self.lines.len() {
+            let (values, color, width) = (std::mem::take(&mut self.lines[k].values), self.lines[k].color, self.lines[k].width);
+            let pts: Vec<(f32, f32)> = (a..=b.min(values.len().saturating_sub(1)))
+                .filter(|&i| values[i].is_finite())
+                .map(|i| (self.x_of(i as f64) * d, self.y_of(values[i]) * d))
+                .collect();
+            self.polyline(&pts, color, width);
+            self.lines[k].values = values;
+        }
+        self.draw_overlays(Pass::Front);
 
-        // candles
+        // "what was known at the entry": dashed vertical line where the faded candles begin
+        if let Some(f) = self.fade_after {
+            let x = (self.x_at_time(f) * d).round();
+            if x > 0.0 && x < px(pw) {
+                let mut y = 0.0;
+                while y < px(ph) {
+                    rect(&mut self.pm, x, y, hair, (4.0 * d).round(), th.text_dim);
+                    y += (8.0 * d).round();
+                }
+                self.fonts.draw(&mut self.pm, "after entry →", x + 5.0 * d, 56.0 * d, 10.5 * d, Weight::SemiBold, th.text_dim);
+            }
+        }
+
+        // panes under the main chart (their background also hides main-chart bleed with a manual scale)
+        let pane_labels = self.draw_panes(a, b);
+
+        // axis strips: time axis at the bottom, price axis on the right
+        rect(&mut self.pm, 0.0, px(th_all), px(self.w), px(self.h) - px(th_all), th.bg);
+        rect(&mut self.pm, px(pw), 0.0, px(self.w) - px(pw), px(th_all), th.bg);
+        for (_, _, i, r, s) in &placed {
+            let x = px(self.x_of(*i as f64));
+            let wgt = if *r >= 6 { Weight::SemiBold } else { Weight::Regular };
+            let tw = self.fonts.width(s, font, wgt);
+            let col = if *r >= 6 { th.text } else { th.text_dim };
+            self.fonts.draw(&mut self.pm, s, x - tw / 2.0, px(th_all + 18.0), font, wgt, col);
+        }
+        let last = *self.bars.last().unwrap();
+        let last_y = self.y_of(last.c);
+        for (y, s) in &ticks {
+            if !(6.0..=ph - 6.0).contains(y) || (self.show_last && (y - last_y).abs() < 16.0) {
+                continue;
+            }
+            self.fonts.draw(&mut self.pm, s, px(pw + 9.0), px(*y) + asc * 0.36, font, Weight::Regular, th.text_dim);
+        }
+        for (y, s) in pane_labels {
+            self.fonts.draw(&mut self.pm, &s, px(pw + 9.0), px(y) + asc * 0.36, font * 0.92, Weight::Regular, th.text_dim);
+        }
+        rect(&mut self.pm, px(pw), 0.0, hair, px(self.h), th.axis_line);
+        rect(&mut self.pm, 0.0, px(th_all), px(self.w), hair, th.axis_line);
+        self.draw_overlays(Pass::Tags);
+
+        // last price: dashed line + label on the axis (the real close, also for Heikin Ashi)
+        let prev = if self.bars.len() > 1 { self.bars[self.bars.len() - 2].c } else { last.o };
+        let col = if last.c >= prev { th.up } else { th.down };
+        if self.show_last {
+            let y = px(self.y_of(last.c));
+            if y >= 0.0 && y <= px(ph) {
+                let mut x = 0.0;
+                while x < px(pw) {
+                    rect(&mut self.pm, x, y, (3.0 * d).round(), hair, Rgba { a: 170, ..col });
+                    x += (6.0 * d).round();
+                }
+                let s = self.axis_text(last.c, self.digits);
+                let lh = (20.0 * d).round();
+                rect(&mut self.pm, px(pw) + d, y - lh / 2.0, px(AXIS_W), lh, col);
+                self.fonts.draw(&mut self.pm, &s, px(pw + 9.0), y + asc * 0.36, font, Weight::SemiBold, th.label_text);
+            }
+        }
+
+        // legend: symbol · timeframe, then the title (screenshots) or the hovered / last bar's OHLC
+        if self.legend {
+            let lb = self.hover.filter(|&i| i < self.bars.len()).map_or(self.bar_at(self.bars.len() - 1), |i| self.bar_at(i));
+            let lcol = if lb.c >= lb.o { th.up } else { th.down };
+            let tf = tf_name(self.tf_secs);
+            let head = format!("{}  ·  {}", self.symbol, tf);
+            let mut x = px(10.0);
+            let base = px(20.0);
+            let legend_w = self.fonts.width(&head, font * 1.05, Weight::SemiBold) + px(28.0)
+                + if self.title.is_empty() { px(300.0) } else { self.fonts.width(&self.title, font, Weight::Regular) };
+            rect(&mut self.pm, 0.0, 0.0, legend_w, px(30.0), Rgba { a: 225, ..th.bg });
+            x = self.fonts.draw(&mut self.pm, &head, x, base, font * 1.05, Weight::SemiBold, th.text) + px(14.0);
+            if !self.title.is_empty() {
+                let title = self.title.clone();
+                self.fonts.draw(&mut self.pm, &title, x, base, font, Weight::Regular, th.text_dim);
+            } else {
+                for (k, v) in [("O", lb.o), ("H", lb.h), ("L", lb.l), ("C", lb.c)] {
+                    x = self.fonts.draw(&mut self.pm, k, x, base, font, Weight::Regular, th.text_dim) + px(3.0);
+                    x = self.fonts.draw(&mut self.pm, &fmt_price(v, self.digits), x, base, font, Weight::SemiBold, lcol) + px(10.0);
+                }
+            }
+        }
+        self.pm.data()
+    }
+
+    /// The main price series in the chosen style.
+    fn draw_series(&mut self, a: usize, b: usize) {
+        let th = self.theme;
+        let d = self.dpr;
+        let px = |v: f32| (v * d).round();
         let sp = self.spacing * d;
         let mut bw = (self.spacing * 0.74 * d).round().max(1.0);
         if bw >= 3.0 && (bw as i32) % 2 == 0 {
@@ -377,8 +695,34 @@ impl Chart {
             let m = |a: u8, b: u8| (a as f32 * 0.3 + b as f32 * 0.7).round() as u8;
             Rgba { r: m(c.r, th.bg.r), g: m(c.g, th.bg.g), b: m(c.b, th.bg.b), a: 255 }
         };
+        if self.style.close_only() {
+            let pts: Vec<(f32, f32)> = (a..=b).map(|i| (self.x_of(i as f64) * d, self.y_of(self.bars[i].c) * d)).collect();
+            let ph = self.plot_h() * d;
+            match self.style {
+                Style::Area => {
+                    self.fill_under(&pts, ph, Rgba { a: 46, ..th.up }, None);
+                    self.polyline(&pts, th.up, 2.0);
+                }
+                Style::Baseline => {
+                    let base_y = ph / 2.0; // the middle of the price scale, like TradingView's default
+                    // colours follow the price: on an inverted scale the upper half holds the lower prices
+                    let (top_c, bot_c) = if self.inverted { (th.down, th.up) } else { (th.up, th.down) };
+                    self.fill_under(&pts, base_y, Rgba { a: 46, ..top_c }, Some((0.0, base_y)));
+                    self.fill_under(&pts, base_y, Rgba { a: 40, ..bot_c }, Some((base_y, ph)));
+                    self.polyline_clipped(&pts, top_c, 2.0, (0.0, base_y));
+                    self.polyline_clipped(&pts, bot_c, 2.0, (base_y, ph));
+                    let mut x = 0.0;
+                    while x < px(self.plot_w()) {
+                        rect(&mut self.pm, x, base_y.round(), (3.0 * d).round(), d.round().max(1.0), th.text_dim);
+                        x += (7.0 * d).round();
+                    }
+                }
+                _ => self.polyline(&pts, th.up, 2.0),
+            }
+            return;
+        }
         for i in a..=b {
-            let bar = self.bars[i];
+            let bar = self.bar_at(i);
             let xc = self.x_of(i as f64) * d;
             let up = bar.c >= bar.o;
             let (mut body, mut wick) = if up { (th.up, th.up_wick) } else { (th.down, th.down_wick) };
@@ -388,69 +732,173 @@ impl Chart {
             let left = (xc - bw / 2.0).round();
             let wl = left + ((bw - ww) / 2.0).floor();
             let (yh, yl) = (px(self.y_of(bar.h)), px(self.y_of(bar.l)));
+            let (yo, yc) = (px(self.y_of(bar.o)), px(self.y_of(bar.c)));
+            let (top, bot) = (yo.min(yc), yo.max(yc));
+            let (yh, yl) = (yh.min(yl), yh.max(yl)); // inverted scale: the high is drawn below the low
+            if self.style == Style::Bars {
+                let tick = (bw / 2.0).round().max(1.0);
+                let col = body;
+                rect(&mut self.pm, wl, yh, ww, (yl - yh).max(1.0), col);
+                rect(&mut self.pm, wl - tick + ww, yo, tick, ww, col);
+                rect(&mut self.pm, wl, yc, tick, ww, col);
+                continue;
+            }
             rect(&mut self.pm, wl, yh, ww, (yl - yh).max(1.0), wick);
             if sp >= 3.0 {
-                let (yo, yc) = (px(self.y_of(bar.o)), px(self.y_of(bar.c)));
-                let (top, bot) = (yo.min(yc), yo.max(yc));
-                rect(&mut self.pm, left, top, bw, (bot - top).max(1.0), body);
-            }
-        }
-
-        self.draw_overlays(true);
-
-        // "what was known at the entry": dashed vertical line where the faded candles begin
-        if let Some(f) = self.fade_after {
-            let x = (self.x_at_time(f) * d).round();
-            if x > 0.0 && x < px(pw) {
-                let mut y = 0.0;
-                while y < px(ph) {
-                    rect(&mut self.pm, x, y, d.round().max(1.0), (4.0 * d).round(), th.text_dim);
-                    y += (8.0 * d).round();
+                let h = (bot - top).max(1.0);
+                if self.style == Style::Hollow && up && bw >= 3.0 {
+                    rect(&mut self.pm, left, top, bw, h, th.bg);
+                    rect(&mut self.pm, left, top, bw, ww, body);
+                    rect(&mut self.pm, left, top + h - ww, bw, ww, body);
+                    rect(&mut self.pm, left, top, ww, h, body);
+                    rect(&mut self.pm, left + bw - ww, top, ww, h, body);
+                } else {
+                    rect(&mut self.pm, left, top, bw, h, body);
                 }
-                self.fonts.draw(&mut self.pm, "after entry →", x + 5.0 * d, 56.0 * d, 10.5 * d, Weight::SemiBold, th.text_dim);
             }
         }
+    }
 
-        // axis separators
-        rect(&mut self.pm, px(pw), 0.0, d.round().max(1.0), px(self.h), th.axis_line);
-        rect(&mut self.pm, 0.0, px(ph), px(self.w), d.round().max(1.0), th.axis_line);
-
-        // last price: dashed line + label on the axis
-        let last = *self.bars.last().unwrap();
-        let prev = if self.bars.len() > 1 { self.bars[self.bars.len() - 2].c } else { last.o };
-        let col = if last.c >= prev { th.up } else { th.down };
-        if self.show_last {
-            let y = px(self.y_of(last.c));
-            let mut x = 0.0;
-            while x < px(pw) {
-                rect(&mut self.pm, x, y, (3.0 * d).round(), d.round().max(1.0), Rgba { a: 170, ..col });
-                x += (6.0 * d).round();
+    /// Panes under the main chart; returns their price-axis labels (CSS y, text).
+    fn draw_panes(&mut self, a: usize, b: usize) -> Vec<(f32, String)> {
+        let th = self.theme;
+        let (d, pw) = (self.dpr, self.plot_w());
+        let px = |v: f32| (v * d).round();
+        let hair = d.round().max(1.0);
+        let mut labels = Vec::new();
+        let mut top = self.plot_h();
+        let panes = std::mem::take(&mut self.panes);
+        for p in &panes {
+            let h = p.height;
+            rect(&mut self.pm, 0.0, px(top), px(pw), px(top + h) - px(top), th.bg);
+            for &(i, r) in &(a..=b).map(|i| (i, self.rank(i))).collect::<Vec<_>>() {
+                if self.session_breaks && self.tf_secs < DAY && r >= 6 && i > 0 {
+                    let x = px(self.x_of(i as f64 - 0.5));
+                    let mut y = px(top);
+                    while y < px(top + h) {
+                        rect(&mut self.pm, x, y, hair, (2.0 * d).round(), th.session);
+                        y += (6.0 * d).round();
+                    }
+                }
             }
-            let s = fmt_price(last.c, self.digits);
-            let lh = (20.0 * d).round();
-            rect(&mut self.pm, px(pw) + d, y - lh / 2.0, px(AXIS_W), lh, col);
-            self.fonts.draw(&mut self.pm, &s, px(pw + 9.0), y + asc * 0.36, font, Weight::SemiBold, th.label_text);
-        }
-
-        // legend: symbol · timeframe, then the title (screenshots) or the last bar's OHLC (live)
-        let tf = tf_name(self.tf_secs);
-        let head = format!("{}  ·  {}", self.symbol, tf);
-        let mut x = px(10.0);
-        let base = px(20.0);
-        let legend_w = self.fonts.width(&head, font * 1.05, Weight::SemiBold) + px(28.0)
-            + if self.title.is_empty() { px(300.0) } else { self.fonts.width(&self.title, font, Weight::Regular) };
-        rect(&mut self.pm, 0.0, 0.0, legend_w, px(30.0), Rgba { a: 225, ..th.bg });
-        x = self.fonts.draw(&mut self.pm, &head, x, base, font * 1.05, Weight::SemiBold, th.text) + px(14.0);
-        if !self.title.is_empty() {
-            let title = self.title.clone();
-            self.fonts.draw(&mut self.pm, &title, x, base, font, Weight::Regular, th.text_dim);
-        } else {
-            for (k, v) in [("O", last.o), ("H", last.h), ("L", last.l), ("C", last.c)] {
-                x = self.fonts.draw(&mut self.pm, k, x, base, font, Weight::Regular, th.text_dim) + px(3.0);
-                x = self.fonts.draw(&mut self.pm, &fmt_price(v, self.digits), x, base, font, Weight::SemiBold, col) + px(10.0);
+            rect(&mut self.pm, 0.0, px(top), px(self.w), hair, th.axis_line);
+            let inner = (h - 8.0).max(4.0);
+            let y_of = |v: f64| top + 6.0 + (inner - ((v - p.lo) / (p.hi - p.lo)) as f32 * inner);
+            match &p.kind {
+                PaneKind::Volume => {
+                    let mut bw = (self.spacing * 0.74 * d).round().max(1.0);
+                    if bw >= 3.0 && (bw as i32) % 2 == 0 {
+                        bw -= 1.0;
+                    }
+                    let base = px(top + h);
+                    for i in a..=b {
+                        let bar = self.bars[i];
+                        let col = if bar.c >= bar.o { Rgba { a: 110, ..th.up } } else { Rgba { a: 90, ..th.down } };
+                        let y = px(y_of(bar.v));
+                        let left = (self.x_of(i as f64) * d - bw / 2.0).round();
+                        rect(&mut self.pm, left, y, bw, (base - y).max(1.0), col);
+                    }
+                    if self.bars[a..=b].iter().any(|x| x.v > 0.0) {
+                        labels.push((top + 12.0, fmt_compact(p.hi / 1.12)));
+                    }
+                }
+                PaneKind::Lines { lines, levels } => {
+                    for &lv in levels {
+                        let y = px(y_of(lv));
+                        let mut x = 0.0;
+                        while x < px(pw) {
+                            rect(&mut self.pm, x, y, (3.0 * d).round(), hair, th.text_dim);
+                            x += (7.0 * d).round();
+                        }
+                        labels.push((y_of(lv), format!("{lv:.0}")));
+                    }
+                    for s in lines {
+                        let pts: Vec<(f32, f32)> = (a..=b.min(s.values.len().saturating_sub(1)))
+                            .filter(|&i| s.values[i].is_finite())
+                            .map(|i| (self.x_of(i as f64) * d, y_of(s.values[i]) * d))
+                            .collect();
+                        self.polyline(&pts, s.color, s.width);
+                    }
+                    if levels.is_empty() {
+                        let (vals, step) = nice_ticks(p.lo, p.hi, ((h / 40.0) as usize).max(1));
+                        let dg = step_digits(step, 0).min(4);
+                        for v in vals {
+                            labels.push((y_of(v), format!("{v:.dg$}")));
+                        }
+                    }
+                }
             }
+            top += h;
         }
-        self.pm.data()
+        self.panes = panes;
+        labels.retain(|(y, _)| *y > 0.0);
+        labels
+    }
+
+    fn line_paint(color: Rgba) -> Paint<'static> {
+        let mut paint = Paint::default();
+        paint.set_color(color.color());
+        paint.anti_alias = true;
+        paint
+    }
+
+    /// Anti-aliased polyline through device-pixel points.
+    fn polyline(&mut self, pts: &[(f32, f32)], color: Rgba, width: f32) {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, pts[0].1);
+        for p in &pts[1..] {
+            pb.line_to(p.0, p.1);
+        }
+        if let Some(path) = pb.finish() {
+            let st = Stroke { width: width * self.dpr, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+            self.pm.stroke_path(&path, &Self::line_paint(color), &st, Transform::identity(), None);
+        }
+    }
+
+    /// Device-pixel mask keeping rows y0..y1.
+    fn band_mask(&self, y0: f32, y1: f32) -> Option<tiny_skia::Mask> {
+        let mut m = tiny_skia::Mask::new(self.pm.width(), self.pm.height())?;
+        let r = tiny_skia::Rect::from_ltrb(0.0, y0.max(0.0), self.pm.width() as f32, y1.max(y0 + 1.0))?;
+        m.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, false, Transform::identity());
+        Some(m)
+    }
+
+    fn polyline_clipped(&mut self, pts: &[(f32, f32)], color: Rgba, width: f32, band: (f32, f32)) {
+        if pts.len() < 2 {
+            return;
+        }
+        let Some(mask) = self.band_mask(band.0, band.1) else { return };
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, pts[0].1);
+        for p in &pts[1..] {
+            pb.line_to(p.0, p.1);
+        }
+        if let Some(path) = pb.finish() {
+            let st = Stroke { width: width * self.dpr, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+            self.pm.stroke_path(&path, &Self::line_paint(color), &st, Transform::identity(), Some(&mask));
+        }
+    }
+
+    /// Fills between the line and the horizontal `base` (device px), optionally only inside a row band.
+    fn fill_under(&mut self, pts: &[(f32, f32)], base: f32, color: Rgba, band: Option<(f32, f32)>) {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, base);
+        for p in pts {
+            pb.line_to(p.0, p.1);
+        }
+        pb.line_to(pts[pts.len() - 1].0, base);
+        pb.close();
+        let Some(path) = pb.finish() else { return };
+        let mask = band.and_then(|(y0, y1)| self.band_mask(y0, y1));
+        let mut paint = Self::line_paint(color);
+        paint.anti_alias = false;
+        self.pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), mask.as_ref());
     }
 
     /// CSS x of time `t`: proportionally inside its bar, extrapolated with the timeframe beyond the data.
@@ -501,8 +949,10 @@ impl Chart {
         self.pm.stroke_path(&path, &paint, &st, Transform::identity(), None);
     }
 
-    /// Back pass (bands, box fills) under the candles; front pass (box outlines, lines, levels, markers) over them.
-    fn draw_overlays(&mut self, front: bool) {
+    /// Back pass (bands, box fills) under the candles; front pass (box outlines, lines, levels, markers) over them;
+    /// tags pass (price tags of levels) on the price axis after its strip is drawn.
+    fn draw_overlays(&mut self, pass: Pass) {
+        let front = pass == Pass::Front;
         let ovs = std::mem::take(&mut self.overlays);
         let th = self.theme;
         let (d, pw, ph) = (self.dpr, self.plot_w(), self.plot_h());
@@ -510,7 +960,7 @@ impl Chart {
         let small = 10.5 * d;
         for o in &ovs {
             match o {
-                Overlay::Band { t0, t1, fill, label } if !front => {
+                Overlay::Band { t0, t1, fill, label } if pass == Pass::Back => {
                     let (x0, x1) = (cx(self.x_at_time(*t0)), cx(self.x_at_time(*t1)));
                     if x1 > x0 {
                         rect(&mut self.pm, x0 * d, 0.0, (x1 - x0) * d, ph * d, *fill);
@@ -519,7 +969,7 @@ impl Chart {
                         }
                     }
                 }
-                Overlay::Rect { t0, t1, p0, p1, fill, stroke, label, .. } => {
+                Overlay::Rect { t0, t1, p0, p1, fill, stroke, label, .. } if pass != Pass::Tags => {
                     let (x0, x1) = (cx(self.x_at_time(*t0)), cx(self.x_at_time(*t1)));
                     let (ya, yb) = (self.y_of(p0.max(*p1)).clamp(0.0, ph), self.y_of(p0.min(*p1)).clamp(0.0, ph));
                     if x1 <= x0 || yb <= ya {
@@ -543,7 +993,7 @@ impl Chart {
                         }
                     }
                 }
-                Overlay::HLine { p, t0, t1, color, dash, width, label, tag, .. } if front => {
+                Overlay::HLine { p, t0, t1, color, dash, width, label, tag, .. } if pass != Pass::Back => {
                     let y = self.y_of(*p);
                     if !(0.0..=ph).contains(&y) {
                         continue;
@@ -554,12 +1004,13 @@ impl Chart {
                         continue;
                     }
                     let yy = (y * d).round() + 0.5;
-                    self.stroke_line(x0 * d, yy, x1 * d, yy, *color, *width, *dash);
-                    if let Some(s) = label {
-                        self.tag(s, x1 * d - 2.0 * d, yy, *color, true);
-                    }
-                    if *tag {
-                        let s = fmt_price(*p, self.digits);
+                    if front {
+                        self.stroke_line(x0 * d, yy, x1 * d, yy, *color, *width, *dash);
+                        if let Some(s) = label {
+                            self.tag(s, x1 * d - 2.0 * d, yy, *color, true);
+                        }
+                    } else if *tag {
+                        let s = self.axis_text(*p, self.digits);
                         self.tag(&s, (pw + 1.0) * d, yy, *color, false);
                     }
                 }
@@ -569,6 +1020,7 @@ impl Chart {
                     self.stroke_line(cx(xa) * d, ya * d, cx(xb) * d, yb * d, *color, *width, *dash);
                 }
                 Overlay::Marker { t, p, text, color, below } if front => {
+                    let below = &(*below != self.inverted); // "under the price" is above it on an inverted scale
                     let (x, y) = (self.x_at_time(*t) * d, self.y_of(*p) * d);
                     if x < 0.0 || x > pw * d {
                         continue;
@@ -601,21 +1053,61 @@ impl Chart {
         self.overlays = ovs;
     }
 
-    /// Crosshair readout for CSS (x, y): JSON with the snapped x, the price label, time label and the bar's OHLC.
-    pub fn info(&mut self, x: f32, y: f32) -> &str {
+    /// Crosshair readout for CSS (x, y) as JSON: the snapped x (and y with the magnet), the pane under the pointer and
+    /// its value label, the time label, the bar (as drawn) with the previous close, line values and pane values, and the
+    /// layout (main chart height, pane tops) for the overlay canvas.
+    pub fn info(&mut self, x: f32, y: f32, magnet: bool) -> &str {
+        use std::fmt::Write;
         self.info.clear();
         if self.bars.is_empty() {
             self.info.push_str("{}");
             return &self.info;
         }
-        let i = self.index_at(x).round().clamp(0.0, (self.bars.len() - 1) as f64) as usize;
-        let b = self.bars[i];
-        let price = self.price_at(y);
-        let (_, step) = nice_ticks(self.lo, self.hi, ((self.plot_h() / 46.0) as usize).max(2));
-        let pd = step_digits(step, 0).max(self.digits);
-        self.info = format!(
-            "{{\"i\":{i},\"x\":{:.2},\"plot_w\":{:.1},\"plot_h\":{:.1},\"price\":\"{}\",\"time\":\"{}\",\"o\":\"{}\",\"h\":\"{}\",\"l\":\"{}\",\"c\":\"{}\",\"up\":{}}}",
-            self.x_of(i as f64), self.plot_w(), self.plot_h(), fmt_price(price, pd), self.crosshair_time(b.t),
+        let n = self.bars.len();
+        let i = self.index_at(x).round().clamp(0.0, (n - 1) as f64) as usize;
+        let b = self.bar_at(i);
+        let prev_c = if i > 0 { self.bar_at(i - 1).c } else { b.o };
+        let ph = self.plot_h();
+        let pane = (0..self.panes.len()).rev().find(|&k| y >= self.pane_top(k)).map_or(-1, |k| k as i64);
+        let mut yy = y;
+        let label = if pane < 0 {
+            if magnet {
+                let cands: Vec<f64> = if self.style.close_only() { vec![b.c] } else { vec![b.o, b.h, b.l, b.c] };
+                yy = cands.iter().map(|&p| self.y_of(p)).min_by(|a, c| (a - y).abs().total_cmp(&(c - y).abs())).unwrap_or(y);
+            }
+            let (_, step) = nice_ticks(self.lo, self.hi, ((ph / 46.0) as usize).max(2));
+            let pd = if self.mode == ScaleMode::Normal { step_digits(step, 0).max(self.digits) } else { self.digits };
+            self.axis_text(self.price_at(yy), pd)
+        } else {
+            let p = &self.panes[pane as usize];
+            let top = self.pane_top(pane as usize);
+            let inner = (p.height - 8.0).max(4.0);
+            let v = p.lo + ((inner - (y - top - 6.0)) / inner) as f64 * (p.hi - p.lo);
+            match p.kind {
+                PaneKind::Volume => fmt_compact(v.max(0.0)),
+                PaneKind::Lines { .. } => format!("{v:.2}"),
+            }
+        };
+        let num = |v: f64| if v.is_finite() { format!("{v}") } else { "null".into() };
+        let lines: Vec<String> = self.lines.iter().map(|s| num(s.values.get(i).copied().unwrap_or(f64::NAN))).collect();
+        let panes: Vec<String> = self
+            .panes
+            .iter()
+            .map(|p| match &p.kind {
+                PaneKind::Volume => format!("[{}]", num(self.bars[i].v)),
+                PaneKind::Lines { lines, .. } => {
+                    format!("[{}]", lines.iter().map(|s| num(s.values.get(i).copied().unwrap_or(f64::NAN))).collect::<Vec<_>>().join(","))
+                }
+            })
+            .collect();
+        let tops: Vec<String> = (0..self.panes.len()).map(|k| format!("{:.1}", self.pane_top(k))).collect();
+        let _ = write!(
+            self.info,
+            "{{\"i\":{i},\"t\":{},\"x\":{:.2},\"y\":{:.2},\"pane\":{pane},\"plot_w\":{:.1},\"plot_h\":{:.1},\"total_h\":{:.1},\
+             \"pane_tops\":[{}],\"price\":\"{}\",\"time\":\"{}\",\"bar\":[{},{},{},{},{}],\"prev_c\":{},\"lines\":[{}],\"panes\":[{}],\
+             \"o\":\"{}\",\"h\":\"{}\",\"l\":\"{}\",\"c\":\"{}\",\"up\":{}}}",
+            b.t, self.x_of(i as f64), yy, self.plot_w(), ph, self.total_h(), tops.join(","), label, self.crosshair_time(b.t),
+            num(b.o), num(b.h), num(b.l), num(b.c), num(self.bars[i].v), num(prev_c), lines.join(","), panes.join(","),
             fmt_price(b.o, self.digits), fmt_price(b.h, self.digits), fmt_price(b.l, self.digits), fmt_price(b.c, self.digits), b.c >= b.o
         );
         &self.info
@@ -661,6 +1153,10 @@ mod tests {
         let before = c.index_at(400.0);
         c.zoom(1.5, 400.0);
         assert!((c.index_at(400.0) - before).abs() < 1e-3);
+        // dragging right brings older bars under the same x (like TradingView)
+        let at = c.index_at(400.0);
+        c.pan(120.0);
+        assert!(c.index_at(400.0) < at);
         c.pan(1e9);
         assert!(c.visible().is_some());
         c.pan(-1e9);
@@ -678,6 +1174,89 @@ mod tests {
         assert_eq!(c.rank(i + 12), 3); // 18:00 NY: a new hour
         assert_eq!(c.rank(i + 6), 2); // 17:30 NY: a half hour
         assert_eq!(c.time_label(i + 12, 3), "18:00");
+    }
+
+    #[test]
+    fn every_style_and_scale_mode_renders_and_maps_prices_both_ways() {
+        let mut c = Chart::new(1000.0, 600.0, 1.0);
+        c.set_bars(walk(800, 300), 300);
+        for style in 0..7 {
+            c.style = Style::from_u32(style);
+            for (mode, inverted) in [(0, false), (1, false), (2, false), (0, true)] {
+                c.mode = ScaleMode::from_u32(mode);
+                c.inverted = inverted;
+                c.render();
+                let p = c.bars[790].c;
+                assert!((c.price_at(c.y_of(p)) - p).abs() < 1e-3, "style {style} mode {mode} inverted {inverted}"); // f32 pixels
+            }
+        }
+        // inverted: a higher price sits lower on the screen
+        c.style = Style::Candles;
+        c.mode = ScaleMode::Normal;
+        c.inverted = true;
+        c.render();
+        assert!(c.y_of(21100.0) > c.y_of(21000.0));
+    }
+
+    #[test]
+    fn panes_take_height_and_the_crosshair_knows_where_it_is() {
+        let mut c = Chart::new(1000.0, 600.0, 1.0);
+        c.set_bars(walk(500, 300), 300);
+        c.panes.push(Pane::new(PaneKind::Volume, 100.0));
+        c.render();
+        assert_eq!((c.total_h(), c.plot_h(), c.pane_top(0)), (572.0, 472.0, 472.0));
+        // the volume bars are drawn inside the pane (not hidden under the time axis)
+        let w = c.px_width() as usize;
+        let painted = (480..570).any(|y| (0..900).any(|x| {
+            let k = (y * w + x) * 4;
+            c.pixels()[k..k + 3] != [0xfb, 0xfb, 0xf9] && c.pixels()[k..k + 3] != [c.theme.grid.r, c.theme.grid.g, c.theme.grid.b]
+        }));
+        assert!(painted);
+        let x = c.x_of(450.0);
+        let info: String = c.info(x, 520.0, false).to_string();
+        assert!(info.contains("\"pane\":0") && info.contains("\"i\":450"), "{info}");
+        // magnet: the crosshair y snaps to the nearest of the bar's open/high/low/close
+        let b = c.bars[450];
+        let y_hi = c.y_of(b.h);
+        let info: String = c.info(x, y_hi + 1.5, true).to_string();
+        assert!(info.contains(&format!("\"y\":{:.2}", y_hi)) && info.contains("\"pane\":-1"), "{info}");
+        // panes never squeeze the price chart below half the height, even on a small chart
+        c.set_pane_height(0, 10_000.0);
+        assert!(c.plot_h() >= c.total_h() * 0.5 - 0.01);
+        c.resize(400.0, 160.0, 1.0);
+        c.render();
+        assert!(c.plot_h() >= c.total_h() * 0.5 - 0.01);
+    }
+
+    #[test]
+    fn live_ticks_go_to_date_and_manual_scale() {
+        let mut c = Chart::new(1000.0, 600.0, 1.0);
+        let bars = walk(300, 300);
+        let last = *bars.last().unwrap();
+        c.set_bars(bars, 300);
+        c.update_last(Bar { c: last.c + 5.0, h: last.h + 5.0, ..last });
+        assert_eq!((c.bars.len(), c.bars[299].c), (300, last.c + 5.0));
+        c.update_last(Bar { t: last.t + 300, ..last });
+        c.update_last(Bar { t: last.t - 300, ..last }); // older than the forming bar: ignored
+        assert_eq!(c.bars.len(), 301);
+        c.scroll_to_time(c.bars[100].t + 10);
+        assert!((c.index_at(c.plot_w() / 2.0) - 100.0).abs() < 0.6);
+        c.render();
+        let (lo, hi) = (c.lo, c.hi);
+        c.stretch_price(50.0);
+        assert!(!c.auto_scale && c.hi - c.lo > hi - lo);
+        let before = c.price_at(100.0);
+        c.pan_price(40.0);
+        assert!(c.price_at(100.0) > before); // dragging down shows higher prices at the same height
+        c.render(); // a manual scale survives a frame
+        assert!(!c.auto_scale);
+        c.reset_scale();
+        c.render();
+        assert!((c.hi - hi).abs() < 1e-6);
+        // an overlay far outside the visible bars does not widen the scale
+        c.overlays.push(Overlay::Marker { t: c.bars[0].t, p: 1.0, text: String::new(), color: c.theme.up, below: true });
+        c.render();
+        assert!((c.hi - hi).abs() < 1e-6 && c.lo > 1.0);
     }
 
     #[test]

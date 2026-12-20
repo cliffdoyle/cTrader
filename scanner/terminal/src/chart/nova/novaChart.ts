@@ -1,5 +1,6 @@
 // Browser side of the Rust chart (scanner/chart, built with `npm run wasm`): loads the WebAssembly module, passes
-// bars in, and copies each rendered frame (RGBA, device pixels) into a canvas. The same renderer makes the server PNGs.
+// bars, settings and layers in, and copies each rendered frame (RGBA, device pixels) into a canvas. The same renderer
+// makes the server PNGs.
 import wasmUrl from "./nova_chart.wasm?url";
 import type { Bar } from "../../types";
 
@@ -18,14 +19,45 @@ type Exports = {
   nc_render(c: number): number;
   nc_px_width(c: number): number;
   nc_px_height(c: number): number;
-  nc_info(c: number, x: number, y: number): number;
+  nc_info(c: number, x: number, y: number, magnet: number): number;
   nc_info_ptr(c: number): number;
+  nc_set_style(c: number, style: number): void;
+  nc_set_scale(c: number, mode: number, inverted: number): void;
+  nc_set_flags(c: number, sessions: number, legend: number, showLast: number): void;
+  nc_set_hover(c: number, i: number): void;
+  nc_stretch_price(c: number, dy: number): void;
+  nc_pan_price(c: number, dy: number): void;
+  nc_reset_scale(c: number): void;
+  nc_reset_view(c: number): void;
+  nc_auto_scale(c: number): number;
+  nc_scroll_to(c: number, t: number): void;
+  nc_first_visible(c: number): number;
+  nc_update_last(c: number, t: number, o: number, h: number, l: number, cl: number, v: number): void;
+  nc_set_pane_height(c: number, k: number, h: number): void;
+  nc_set_layers(c: number, p: number, len: number): number;
 };
 
+/** Chart styles, in the renderer's numbering. */
+export const STYLES = ["Candles", "Hollow candles", "Bars", "Line", "Area", "Baseline", "Heikin Ashi"] as const;
+export type ScaleMode = 0 | 1 | 2; // normal · log · percent
+
 export type ChartInfo = {
-  i: number; x: number; plot_w: number; plot_h: number; price: string; time: string;
+  i: number; t: number; x: number; y: number; pane: number; plot_w: number; plot_h: number; total_h: number;
+  pane_tops: number[]; price: string; time: string;
+  bar: [number, number, number, number, number]; prev_c: number; lines: (number | null)[]; panes: (number | null)[][];
   o: string; h: string; l: string; c: string; up: boolean;
 };
+
+/** What is drawn over the bars — see `scanner/chart/src/spec.rs`. */
+export type Overlay =
+  | { kind: "band"; t0: number; t1: number; fill: string; label?: string }
+  | { kind: "rect"; t0: number; t1: number; p0: number; p1: number; fill: string; stroke?: string; label?: string; fit?: boolean }
+  | { kind: "hline"; p: number; t0?: number; t1?: number; color: string; dash?: boolean; width?: number; label?: string; tag?: boolean; fit?: boolean }
+  | { kind: "line"; t0: number; p0: number; t1: number; p1: number; color: string; width?: number; dash?: boolean }
+  | { kind: "marker"; t: number; p: number; text: string; color: string; below?: boolean };
+export type LineSpec = { values: (number | null)[]; color: string; width?: number };
+export type PaneSpec = { kind: "volume"; height: number } | { kind: "lines"; height: number; lines: LineSpec[]; levels?: number[] };
+export type Layers = { overlays?: Overlay[]; lines?: LineSpec[]; panes?: PaneSpec[] };
 
 let loading: Promise<Exports> | null = null;
 const load = () =>
@@ -39,7 +71,7 @@ export class NovaChart {
   private ctx: CanvasRenderingContext2D;
   private x: Exports;
   private c: number;
-  private canvas: HTMLCanvasElement;
+  readonly canvas: HTMLCanvasElement;
 
   private constructor(x: Exports, c: number, canvas: HTMLCanvasElement) {
     this.x = x;
@@ -62,6 +94,18 @@ export class NovaChart {
     this.canvas.style.height = `${h}px`;
   }
 
+  /** Copies a string into WebAssembly memory for one call. */
+  private withStr<T>(s: string, f: (p: number, len: number) => T): T {
+    const b = new TextEncoder().encode(s), bytes = Math.max(1, b.length);
+    const p = this.x.nc_alloc(bytes);
+    new Uint8Array(this.x.memory.buffer, p, b.length).set(b);
+    try {
+      return f(p, b.length);
+    } finally {
+      this.x.nc_dealloc(p, bytes);
+    }
+  }
+
   resize(w: number, h: number, dpr: number) {
     this.x.nc_resize(this.c, w, h, dpr);
     this.fitCanvas(w, h);
@@ -76,22 +120,65 @@ export class NovaChart {
     this.x.nc_dealloc(p, bytes);
   }
 
+  /** A live tick: updates the forming bar or starts a new one. */
+  updateLast(b: Bar) {
+    this.x.nc_update_last(this.c, b.time, b.open, b.high, b.low, b.close, b.volume || 0);
+  }
+
   setSymbol(symbol: string, digits: number) {
-    const s = new TextEncoder().encode(symbol), bytes = Math.max(1, s.length);
-    const p = this.x.nc_alloc(bytes);
-    new Uint8Array(this.x.memory.buffer, p, s.length).set(s);
-    this.x.nc_set_symbol(this.c, p, s.length, digits);
-    this.x.nc_dealloc(p, bytes);
+    this.withStr(symbol, (p, len) => this.x.nc_set_symbol(this.c, p, len, digits));
+  }
+
+  /** Replaces overlays, main-chart lines and panes; false if the JSON was rejected. */
+  setLayers(layers: Layers): boolean {
+    return this.withStr(JSON.stringify(layers), (p, len) => this.x.nc_set_layers(this.c, p, len) === 1);
   }
 
   setDark(dark: boolean) {
     this.x.nc_set_dark(this.c, dark ? 1 : 0);
+  }
+  setStyle(style: number) {
+    this.x.nc_set_style(this.c, style);
+  }
+  setScale(mode: ScaleMode, inverted: boolean) {
+    this.x.nc_set_scale(this.c, mode, inverted ? 1 : 0);
+  }
+  setFlags(sessions: boolean, legend: boolean, showLast = true) {
+    this.x.nc_set_flags(this.c, sessions ? 1 : 0, legend ? 1 : 0, showLast ? 1 : 0);
+  }
+  setHover(i: number | null) {
+    this.x.nc_set_hover(this.c, i ?? -1);
   }
   pan(dx: number) {
     this.x.nc_pan(this.c, dx);
   }
   zoom(factor: number, x: number) {
     this.x.nc_zoom(this.c, factor, x);
+  }
+  stretchPrice(dy: number) {
+    this.x.nc_stretch_price(this.c, dy);
+  }
+  panPrice(dy: number) {
+    this.x.nc_pan_price(this.c, dy);
+  }
+  resetScale() {
+    this.x.nc_reset_scale(this.c);
+  }
+  resetView() {
+    this.x.nc_reset_view(this.c);
+  }
+  get autoScale(): boolean {
+    return this.x.nc_auto_scale(this.c) === 1;
+  }
+  scrollTo(t: number) {
+    this.x.nc_scroll_to(this.c, t);
+  }
+  /** Fractional index of the bar at the left edge. */
+  firstVisible(): number {
+    return this.x.nc_first_visible(this.c);
+  }
+  setPaneHeight(k: number, h: number) {
+    this.x.nc_set_pane_height(this.c, k, h);
   }
 
   /** Renders and blits a frame; returns the time spent in Rust and in the blit (ms). */
@@ -104,8 +191,8 @@ export class NovaChart {
     return { rust: t1 - t0, blit: performance.now() - t1 };
   }
 
-  info(x: number, y: number): ChartInfo | null {
-    const len = this.x.nc_info(this.c, x, y);
+  info(x: number, y: number, magnet = false): ChartInfo | null {
+    const len = this.x.nc_info(this.c, x, y, magnet ? 1 : 0);
     const s = new TextDecoder().decode(new Uint8Array(this.x.memory.buffer, this.x.nc_info_ptr(this.c), len));
     return s.length > 2 ? (JSON.parse(s) as ChartInfo) : null;
   }

@@ -3,6 +3,9 @@
 
 pub mod chart;
 pub mod scale;
+pub mod series;
+#[cfg(feature = "spec")]
+pub mod spec;
 pub mod text;
 pub mod theme;
 pub mod time;

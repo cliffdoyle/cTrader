@@ -11,6 +11,16 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-20: **Nova chart phase 1** — Terminal **Classic / Nova β** switch (`nova.engine`); `NovaChartPanel.tsx` on
+  the Rust/WebAssembly engine: 7 styles, Auto/Log/%/Inverted scale, volume pane (splitter), EMAs, swings, PDH/PDL,
+  alert lines, AI highlight, pan/zoom/pinch/axis drags/keyboard, magnet crosshair, go to date, older history (1,500
+  bars per page), live candle, PNG download + copy. Shared JSON layer spec `chart/src/spec.rs` (feature `spec`, used
+  by wasm and nova-shot) — wasm now ≈ 850 KB / 315 KB gzip (`strip = true`). Bugs found while testing: **pan direction
+  was inverted since phase 0** (drag right showed newer bars — `right_offset -= dx / spacing`); overlays far off
+  screen (old swing markers) widened the auto scale → only overlays overlapping the visible bars count; ≤ 900 px wide
+  the wrapped header squashed the chart to ~100 px → `.chart-col` auto height, `.chart-card` ≥ 360 px; panes capped
+  at 50 %. Local dev data has no volume (prod has tick volume). Hot frontend deploy: plain `docker cp` (container user
+  cannot `rm` in /app). Backups `/root/ictscan-code-backup-20261220-180326.tgz`, `-180931.tgz`.
 - 2026-12-20: **Strategy lab (phase 5)** — `ictscan/lab.py` + `GET /api/v2/backtests/{id}/lab` + Backtest page section
   07 (click a group → gallery filter). Periods: tune 2020–23, validate 2024–25, 2026 LOCKED (count only). New ifvg
   params `tap_max_h`, `zone_max_atr`, `min_vol_ratio` (0 = off). Engine re-runs (NAS100, auto trigger + leg stop,
