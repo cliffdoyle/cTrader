@@ -45,6 +45,12 @@ function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: Symb
     params: defaultsOf(meta.strategies.fib75),
   });
   const strat = meta.strategies[form.strategy] || meta.strategies.fib75;
+  const [guide, setGuide] = useState(() => localStorage.getItem("nova.btGuide") !== "0");
+  const guideRef = useRef<HTMLElement>(null);
+  const showGuide = (v: boolean) => {
+    setGuide(v);
+    localStorage.setItem("nova.btGuide", v ? "1" : "0");
+  };
   const pickStrategy = (k: string) => {
     const s = meta.strategies[k];
     setForm({ ...form, strategy: k, params: defaultsOf(s), ...(s.defaults || {}) });
@@ -70,18 +76,19 @@ function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: Symb
     return Object.entries(g);
   }, [symbols]);
   return (
+    <>
     <section className="card new-bt">
       <header className="card-head"><span>Run a backtest</span>{!meta.engine && <span className="badge sell">engine missing</span>}<span className="badge gold"><Zap size={10} /> Rust engine</span></header>
       <div className="bt-form">
         <div className="col">
-          <label className="field"><span>Strategy</span>
+          <label className="field"><span>Strategy <Help text={GENERAL.strategy} /></span>
             <select value={form.strategy} onChange={(e) => pickStrategy(e.target.value)}>
               {Object.entries(meta.strategies).map(([k, s]) => <option key={k} value={k}>{s.name}</option>)}
             </select>
           </label>
-          <p className="hint">{strat.about}</p>
-          <label className="field"><span>Name (optional)</span><input value={form.name} placeholder="e.g. Fib 75 · H1 portfolio" onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
-          <div className="field"><span>Timeframe</span>
+          <p className="hint">{strat.about} <a href="#bt-guide" className="link" onClick={(e) => { e.preventDefault(); showGuide(true); setTimeout(() => guideRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); }}>How it works ↓</a></p>
+          <label className="field"><span>Name (optional) <Help text={GENERAL.name} /></span><input value={form.name} placeholder="e.g. Fib 75 · H1 portfolio" onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+          <div className="field"><span>Timeframe <Help text={strat.tfs ? `Fixed for this strategy: ${strat.tf_label}. ${GENERAL.tfFixed}` : GENERAL.tf} /></span>
             {strat.tfs ? (
               <div className="tf-pill inline fixed"><button className="on" disabled>{strat.tf_label}</button></div>
             ) : (
@@ -89,16 +96,16 @@ function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: Symb
             )}
           </div>
           <div className="field-row">
-            <label className="field"><span>From</span><input type="date" value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} /></label>
-            <label className="field"><span>To</span><input type="date" value={form.end} onChange={(e) => setForm({ ...form, end: e.target.value })} /></label>
+            <label className="field"><span>From <Help text={GENERAL.period} /></span><input type="date" value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} /></label>
+            <label className="field"><span>To <Help text={GENERAL.period} /></span><input type="date" value={form.end} onChange={(e) => setForm({ ...form, end: e.target.value })} /></label>
           </div>
           <div className="field-row">
-            <label className="field"><span>Out-of-sample from</span><input type="date" value={form.split} onChange={(e) => setForm({ ...form, split: e.target.value })} /></label>
-            <label className="field"><span>Risk per trade %</span><input inputMode="decimal" value={form.risk_pct} onChange={(e) => setForm({ ...form, risk_pct: +e.target.value.replace(/[^0-9.]/g, "") || 0 })} /></label>
+            <label className="field"><span>Out-of-sample from <Help text={GENERAL.split} /></span><input type="date" value={form.split} onChange={(e) => setForm({ ...form, split: e.target.value })} /></label>
+            <label className="field"><span>Risk per trade % <Help text={GENERAL.risk} side="right" /></span><input inputMode="decimal" value={form.risk_pct} onChange={(e) => setForm({ ...form, risk_pct: +e.target.value.replace(/[^0-9.]/g, "") || 0 })} /></label>
           </div>
         </div>
         <div className="col">
-          <div className="field"><span>Markets · {form.symbols.length}</span>
+          <div className="field"><span>Markets · {form.symbols.length} <Help text={GENERAL.markets} /></span>
             <div className="chips">
               {Object.entries(PRESETS).map(([k, v]) => <button key={k} className="chip-btn preset" onClick={() => setForm({ ...form, symbols: v })}>{k}</button>)}
               <button className="chip-btn preset" onClick={() => setForm({ ...form, symbols: symbols.map((s) => s.symbol) })}>All 46</button>
@@ -113,11 +120,11 @@ function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: Symb
           </div>
         </div>
         <div className="col">
-          <div className="field"><span>Strategy settings</span></div>
+          <div className="field"><span>Strategy settings <Help text="Hover or tap the ⓘ next to each setting, or read the guide below the form." side="right" /></span></div>
           <div className="params">
             {Object.entries(strat.params).map(([k, p]) => (
               <label key={k} className={`param ${p.type === "bool" ? "bool" : ""}`}>
-                <span>{p.label}</span>
+                <span>{p.label}{p.help && <Help text={p.help} side="right" />}</span>
                 {p.type === "bool" ? (
                   <input type="checkbox" checked={!!form.params[k]} onChange={(e) => setForm({ ...form, params: { ...form.params, [k]: e.target.checked } })} />
                 ) : p.type === "choice" ? (
@@ -125,8 +132,9 @@ function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: Symb
                     {p.choices!.map((c, i) => <option key={c} value={c}>{p.labels?.[i] ?? c}</option>)}
                   </select>
                 ) : (
-                  <input type="number" step={p.step ?? 1} min={p.min} max={p.max} value={Number(form.params[k])}
-                    onChange={(e) => setForm({ ...form, params: { ...form.params, [k]: parseFloat(e.target.value) } })} />
+                  <input type="number" step={p.step ?? 1} min={p.min} max={p.max} value={form.params[k] === "" ? "" : Number(form.params[k])}
+                    onChange={(e) => setForm({ ...form, params: { ...form.params, [k]: e.target.value === "" ? "" : parseFloat(e.target.value) } })}
+                    onBlur={(e) => e.target.value === "" && setForm({ ...form, params: { ...form.params, [k]: p.default } })} />
                 )}
               </label>
             ))}
@@ -139,6 +147,8 @@ function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: Symb
         </div>
       </div>
     </section>
+    <Guide ref={guideRef} strat={strat} open={guide} onToggle={() => showGuide(!guide)} />
+    </>
   );
 }
 

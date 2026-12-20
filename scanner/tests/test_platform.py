@@ -114,6 +114,10 @@ class AlertAndBacktestTests(unittest.TestCase):
             self.skipTest("nova-bt not built (cargo build --release in scanner/backtester)")
         with self.assertRaises(ValueError):
             validate({"strategy": "m4h", "symbols": ["EURUSD"], "params": {"entry": "E1", "target": "candle_end"}})
+        blank = validate({"strategy": "pbtheory", "symbols": ["NAS100"], "params": {"window_h1": None, "window_h4": ""}})
+        self.assertEqual((blank["params"]["window_h1"], blank["params"]["window_h4"]), (24, 48))
+        with self.assertRaises(ValueError):
+            validate({"strategy": "pbtheory", "symbols": ["NAS100"], "params": {"window_h1": "abc"}})
         start, day = 1767225600, 86400
         calls = []
 
