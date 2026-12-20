@@ -193,12 +193,14 @@ pub fn monte_carlo(trades: &[Trade], risk_pct: f64, runs: usize, seed: u64) -> O
         dds.push(max_dd(buf.iter().copied()));
     }
     dds.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let top = dds.last().copied().unwrap_or(0.0).max(1e-9);
+    let top = dds.last().copied().unwrap_or(0.0);
+    let lo = dds.first().copied().unwrap_or(0.0);
     let bins = 40usize;
-    let width = top / bins as f64;
+    // bins span the simulated range (not 0 → max): a losing system's drawdowns all sit far from zero
+    let width = ((top - lo) / bins as f64).max(1e-9);
     let mut hist = vec![0usize; bins];
     for d in &dds {
-        hist[((d / width) as usize).min(bins - 1)] += 1;
+        hist[(((d - lo) / width) as usize).min(bins - 1)] += 1;
     }
     // 2) bootstrap: draw trades with replacement → spread of outcomes along the way (fan) and at the end
     let checkpoints = 60.min(n);
@@ -238,7 +240,7 @@ pub fn monte_carlo(trades: &[Trade], risk_pct: f64, runs: usize, seed: u64) -> O
         dd_pct: [pct(&dds, 0.05), pct(&dds, 0.25), pct(&dds, 0.5), pct(&dds, 0.75), pct(&dds, 0.95), pct(&dds, 0.99)],
         p_dd_over_20: dds.iter().filter(|d| **d > 20.0).count() as f64 / runs as f64 * 100.0,
         p_dd_over_30: dds.iter().filter(|d| **d > 30.0).count() as f64 / runs as f64 * 100.0,
-        dd_hist: hist.iter().enumerate().map(|(i, c)| (i as f64 * width, *c)).collect(),
+        dd_hist: hist.iter().enumerate().map(|(i, c)| (lo + i as f64 * width, *c)).collect(),
         net_pct: [pct(&finals, 0.05), pct(&finals, 0.25), pct(&finals, 0.5), pct(&finals, 0.75), pct(&finals, 0.95)],
         loss_runs: finals.iter().filter(|f| **f < 0.0).count(),
         fan,

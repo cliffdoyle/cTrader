@@ -494,18 +494,41 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .report { margin-bottom: 14px; }
 .cards.two.flat { margin: 10px 0 0; }
 .table.compact td, .table.compact th { padding: 8px 10px; }
-.svg-chart { width: 100%; height: auto; display: block; }
+.chart-box { position: relative; width: 100%; }
+.svg-chart { display: block; overflow: visible; }
+.svg-chart .axis.cap { font-size: 9.5px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; fill: var(--dim); }
+.svg-chart .axis.info { fill: var(--info); }
+.svg-chart .dd-area { fill: var(--down); opacity: 0.13; }
+.svg-chart .dd-line { fill: none; stroke: var(--down); stroke-width: 1.2; opacity: 0.75; }
+.svg-chart .hover line { stroke: var(--dim); stroke-dasharray: 3 3; opacity: 0.6; }
+.svg-chart .dot-eq { fill: var(--panel); stroke: var(--gold); stroke-width: 2; }
+.svg-chart .dot-dd { fill: var(--down); }
+.svg-chart .dot-act { fill: var(--panel); stroke: var(--text); stroke-width: 2; }
+.svg-chart .mark { stroke-width: 2; }
+.svg-chart .mark.m-p95 { stroke-dasharray: 5 4; }
+.svg-chart .hbar:hover { opacity: 1; }
+.chart-tip { position: absolute; pointer-events: none; z-index: 2; min-width: 160px; display: flex; flex-direction: column; gap: 3px; padding: 9px 11px;
+  background: var(--glass); backdrop-filter: blur(10px); border: 1px solid var(--line2); border-radius: 11px; box-shadow: var(--shadow-md); font-size: 11.5px; }
+.chart-tip em { font-style: normal; font-size: 9.5px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); margin-bottom: 2px; }
+.chart-tip span { display: flex; justify-content: space-between; gap: 14px; color: var(--muted); }
+.chart-tip b { color: var(--text); font-variant-numeric: tabular-nums; }
+.chart-tip b.up { color: var(--up); } .chart-tip b.down { color: var(--down); }
+.legend-row.marks { gap: 20px; margin: 2px 0 10px; }
+.legend-row.marks span { display: inline-flex; align-items: center; gap: 7px; }
+.legend-row.marks b { color: var(--text); font-variant-numeric: tabular-nums; }
+.legend-row.marks .lg { margin-left: 0; height: 3px; width: 16px; }
+.lg.m-actual { background: var(--text); } .lg.m-median { background: var(--gold-deep); } .lg.m-p95 { background: var(--down); }
 .svg-chart .grid { stroke: var(--line); }
 .svg-chart .zero { stroke: var(--line2); }
 .svg-chart .axis { fill: var(--muted); font-size: 11px; }
-.svg-chart .split { stroke: var(--info); stroke-dasharray: 4 4; }
+.svg-chart .split { stroke: var(--info); stroke-dasharray: 4 4; opacity: 0.7; }
 .svg-chart .area { fill: var(--gold-soft); }
-.svg-chart .line { fill: none; stroke: var(--gold); stroke-width: 2; }
+.svg-chart .line { fill: none; stroke: var(--gold-deep); stroke-width: 1.8; stroke-linejoin: round; }
 .svg-chart .band1 { fill: var(--gold); opacity: 0.12; }
 .svg-chart .band2 { fill: var(--gold); opacity: 0.22; }
 .svg-chart .median { fill: none; stroke: var(--gold-deep); stroke-width: 2; }
 .svg-chart .actual { fill: none; stroke: var(--text); stroke-width: 1.6; }
-.svg-chart .hbar { fill: var(--gold); opacity: 0.75; }
+.svg-chart .hbar { fill: var(--gold); opacity: 0.6; transition: opacity 0.15s; }
 .svg-chart .m-actual { stroke: var(--text); fill: var(--text); }
 .svg-chart .m-median { stroke: var(--gold-deep); fill: var(--gold-deep); }
 .svg-chart .m-p95 { stroke: var(--down); fill: var(--down); }

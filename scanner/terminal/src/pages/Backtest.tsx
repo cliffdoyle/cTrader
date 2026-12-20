@@ -221,7 +221,7 @@ function Equity({ r }: { r: BtResult }) {
   }, [pts]);
   if (pts.length < 2) return <div className="empty small">Not enough trades for a curve.</div>;
   const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
-  const yt = niceTicks(Math.min(0, ...data.map((p) => p.v)), Math.max(0, ...data.map((p) => p.v)), 4);
+  const yt = niceTicks(Math.min(0, ...data.map((p) => p.v)), Math.max(0, ...data.map((p) => p.v)), 5);
   const lo = yt[0], top = yt[yt.length - 1];
   const ddt = niceTicks(Math.min(...data.map((p) => p.dd), -0.1), 0, 2);
   const ddLo = ddt[0];
@@ -299,7 +299,7 @@ function Fan({ r }: { r: BtResult }) {
   const mc = r.monte_carlo!;
   const H = 300, L = 62, R = 18, T = 14, B = 28;
   const f = mc.fan, n = f[f.length - 1].k;
-  const yt = niceTicks(Math.min(0, ...f.map((p) => Math.min(p.p5, p.actual))), Math.max(0, ...f.map((p) => Math.max(p.p95, p.actual))), 4);
+  const yt = niceTicks(Math.min(0, ...f.map((p) => Math.min(p.p5, p.actual))), Math.max(0, ...f.map((p) => Math.max(p.p95, p.actual))), 6);
   const lo = yt[0], top = yt[yt.length - 1];
   const x = (k: number) => L + (k / n) * (W - L - R), y = (v: number) => T + ((top - v) / (top - lo || 1)) * (H - T - B);
   const band = (a: "p5" | "p25", b: "p95" | "p75") => `M${x(0)},${y(0)}` + f.map((p) => `L${x(p.k)},${y(p[b])}`).join("") +
@@ -349,9 +349,10 @@ function DDHist({ r }: { r: BtResult }) {
     { v: mc.dd_pct[2], cls: "m-median", label: "Median simulation" },
     { v: mc.dd_pct[4], cls: "m-p95", label: "95th percentile" },
   ];
-  // axis spans the bars (and the markers), not 0 → max: a losing system's drawdowns all sit far from zero
-  const a = Math.min(bins[0][0], ...marks.map((m) => m.v)), b = Math.max(bins[bins.length - 1][0] + w, ...marks.map((m) => m.v));
-  const pad = (b - a) * 0.04, lo = Math.max(0, a - pad), top = b + pad;
+  // axis spans the filled bins (and the markers), not 0 → max: a losing system's drawdowns all sit far from zero
+  const nz = bins.filter((b) => b[1] > 0);
+  const a = Math.min(nz[0][0], ...marks.map((m) => m.v)), b = Math.max(nz[nz.length - 1][0] + w, ...marks.map((m) => m.v));
+  const pad = (b - a) * 0.06 || 1, lo = Math.max(0, a - pad), top = b + pad;
   const x = (v: number) => L + ((v - lo) / (top - lo || 1)) * (W - L - R);
   const bh = (c: number) => (c / max) * (H - T - B);
   const xt = niceTicks(lo, top, 6).filter((v) => v >= lo && v <= top);
@@ -587,7 +588,7 @@ function Report({ id, symbols, meta }: { id: string; symbols: SymbolInfo[]; meta
             <Fan r={r} />
             <p className="footnote">Each history draws the same trades at random (with replacement). The band shows how differently the same edge could have played out.</p>
           </section>
-          <section className="card report"><header className="card-head"><span>Worst drawdown across simulations</span></header>
+          <section className="card report"><header className="card-head"><span>06 · Worst drawdown across simulations</span></header>
             <DDHist r={r} />
             <div className="cards two flat">
               <StatTable rows={[["Median max drawdown", `${mc.dd_pct[2].toFixed(1)}%`], ["95th percentile", `${mc.dd_pct[4].toFixed(1)}%`], ["99th percentile", `${mc.dd_pct[5].toFixed(1)}%`],
@@ -598,13 +599,13 @@ function Report({ id, symbols, meta }: { id: string; symbols: SymbolInfo[]; meta
           </section>
         </>
       )}
-      <section className="card report"><header className="card-head"><span>06 · Trades</span>
+      <section className="card report"><header className="card-head"><span>07 · Trades</span>
         <div className="seg">{(["all", "win", "loss"] as const).map((f) => <button key={f} className={filter === f ? "on" : ""} onClick={() => { setFilter(f); setShown(9); }}>{f === "all" ? "All" : f === "win" ? "Winners" : "Losers"}</button>)}</div>
         <span className="muted small">{trades.length} trades, newest first</span></header>
         <div className="trade-grid">{trades.slice(0, shown).map((t, i) => <MiniTrade key={`${t.symbol}${t.t_entry}`} t={t} tf={r.tf} onOpen={() => setOpen(i)} />)}</div>
         {shown < trades.length && <button className="ghost-btn center-btn" onClick={() => setShown(shown + 9)}>Show more</button>}
       </section>
-      <section className="card report"><header className="card-head"><span>Settings used</span></header>
+      <section className="card report"><header className="card-head"><span>08 · Settings used</span></header>
         <div className="chips">{Object.entries(r.params).map(([k, v]) => <span key={k} className="chip-btn static">{meta?.strategies[s.strategy]?.params[k]?.label || k}: <b>{String(v)}</b></span>)}</div>
         <p className="footnote">Disclosure: hypothetical, simulated results have inherent limitations — they are not actual trading, may under- or over-compensate for market factors such as liquidity and slippage, and are designed with the benefit of hindsight. Fills are simulated on {r.tf.toUpperCase()} candles; a candle touching both stop and target is counted as a stop.</p>
       </section>
