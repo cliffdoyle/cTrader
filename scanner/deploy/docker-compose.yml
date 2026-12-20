@@ -15,7 +15,7 @@ services:
       # Default: only reachable from the server itself (use a Cloudflare Tunnel or SSH tunnel).
       # To expose it through a Cloudflare origin rule instead, set BIND=0.0.0.0 in .env (the dashboard password is then mandatory).
       - "${BIND:-127.0.0.1}:${HOST_PORT:-8083}:8765"
-    mem_limit: 384m
+    mem_limit: 640m  # backtests of years of 1m/5m candles (nova-bt); idle ≈ 110 MB
     logging:
       driver: json-file
       options: { max-size: "5m", max-file: "3" }

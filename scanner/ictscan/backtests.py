@@ -16,12 +16,14 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import news
 from .config import M4H_SYMBOLS
 
 log = logging.getLogger("ictscan.backtests")
 
 TFS = ("m5", "m15", "m30", "h1", "h4", "d1")
-MAX_CANDLES = 1_500_000  # whole request; candles are streamed in batches and the engine keeps ≈ 60–110 B each (container: 384 MB)
+MAX_CANDLES = 2_500_000  # whole request; candles are streamed in batches and the engine keeps ≈ 60–110 B each (container: 640 MB)
+IFVG_M1_LOOKBACK_MIN = 180  # 1m candles sent for the "auto" trigger: each window plus this much before it (= ifvg leg_hours)
 STRATEGIES = {
     "fib75": {
         "name": "Fib 75 (range retracement)",
@@ -67,15 +69,16 @@ STRATEGIES = {
     "pbtheory": {
         "name": "PB Theory (FVG retest → 5m inversion)",
         "about": "A 4H (or 1H) bullish/bearish FVG is retested; inside the window a 5m candle closes back through the 5m gaps of the "
-                 "pull-back leg (inversion) → market entry, stop beyond the leg's extreme. Optionally only zones in the direction "
-                 "of the 4H structure.",
+                 "pull-back leg (inversion) → market entry, stop beyond that inversion candle (or the leg's extreme). Optionally "
+                 "only zones in the direction of the 4H structure.",
         "guide": [
             "Zone: a 4H (or 1H) fair value gap — candle 1's wick and candle 3's wick don't overlap, the middle candle moves in "
             "the gap's direction. It stays valid until a candle of that timeframe closes through it.",
             "Retest: price comes back into the zone. From that moment the inversion window (48 h for 4H, 24 h for 1H) starts.",
             "Trigger (\"tap a gap, inverse out of it\"): the 5m pull-back into the zone leaves 5m FVGs; the first 5m candle that "
             "closes beyond them is the entry, at that close.",
-            "Stop beyond the pull-back's extreme (+ spread). Target 1R, 2R or the nearest untaken 1H swing.",
+            "Stop just beyond the 5m inversion candle (or, optionally, the pull-back's extreme) + spread. Target 1R, 2R or "
+            "the nearest untaken 1H swing.",
             "Trend filter (optional): only zones in the direction of the 4H market structure when the zone formed.",
             "Fills and exits are checked on 5m candles; a 5m candle touching stop and target counts as a stop.",
         ],
@@ -94,6 +97,11 @@ STRATEGIES = {
                        "labels": ["1R", "2R", "Nearest 1H liquidity"],
                        "help": "Where the trade takes profit: 1× or 2× the risk, or the nearest 1H swing high (buys) / low "
                                "(sells) that price hasn't taken yet."},
+            "stop": {"label": "Stop placement", "type": "choice", "default": "inversion", "choices": ["inversion", "leg"],
+                     "labels": ["Beyond the inversion candle", "Beyond the pull-back low/high"],
+                     "help": "Inversion candle = just below the low (buys) / above the high (sells) of the 5m candle that closes "
+                             "through the gaps — a tight stop, bigger R per win. Pull-back = beyond the extreme of the whole 5m "
+                             "leg into the zone — wider, survives more noise. Spread is added to both."},
             "with_trend": {"label": "Only with the 4H trend", "type": "bool", "default": True,
                            "help": "Only trade bullish zones while the 4H structure is bullish (higher highs/lows) and "
                                    "bearish zones while it is bearish."},
@@ -171,7 +179,125 @@ STRATEGIES = {
                                         "months."},
         },
     },
+    "ifvg": {
+        "name": "NAS100 IFVG Playbook (bias → level → sweep → trigger)",
+        "about": "The NAS100 Inverse FVG Playbook: in the Asian or NY-morning window, with the daily bias, after price taps a "
+                 "1H/4H/daily FVG and sweeps a marked high or low, a 5m candle closing through the last FVG of the leg → "
+                 "entry; stop beyond that candle, target the nearest untaken 1H swing ≥ 1.5R. Max 2 trades a day.",
+        "guide": [
+            "Window: only the Asian (20:00–00:00) or NY morning (08:30–12:00) session, New York time. A setup not "
+            "triggered by the end of its window is dropped. No entries for 30 min after CPI / NFP (08:30).",
+            "Daily bias: yesterday's daily candle closed above the close before it → longs only; below → shorts only. "
+            "If its body is under 30% of its range (indecision), no trades that day.",
+            "Level: since the trading day began (17:00 NY), price touched — for the first time — a 1H, 4H or daily FVG "
+            "in the bias direction (bullish FVG for longs).",
+            "Sweep: inside the window price trades beyond a marked level that was still intact: the Asian high/low (NY "
+            "window), the previous day's high/low, the prior NY session's high/low, or equal highs/lows on 15m.",
+            "Trigger: from the sweep on, the leg against the bias leaves FVGs; the first candle whose close goes through "
+            "the newest one (above a bearish gap for longs) is the entry, at that close. Option \"Highest FVG of "
+            "5/4/3/2/1m\": the highest of those timeframes that left a gap in the leg is the one whose close counts.",
+            "Stop beyond that inversion candle (+ spread); target the nearest untaken 1H swing that is at least 1.5R "
+            "away, placed on that candle's body — if none, no trade. One position at a time; max 2 trades a day; stop "
+            "for the day after a win or 2 losses. Exits checked on 5m.",
+        ],
+        "tested": "NAS100 2020→2026: playbook as written −0.08R/trade (633 trades, 20% wins); with the stop beyond the "
+                  "leg +0.12R (540 trades, in sample +0.07 / out of sample +0.19, max DD 47R); highest-FVG 1–5m trigger + leg stop "
+                  "+0.124R (674 trades, +0.131 / +0.114, max DD 37.5R). Bias and the level tap "
+                  "both matter (off: −0.24R / −0.12R). Not modelled: the NQ1! check of Asian sweeps.",
+        "tfs": {"d1": 60, "h4": 40, "h1": 20, "m5": 0},
+        "tf_label": "D1 bias · 1H/4H/D1 levels · 5m trigger",
+        "defaults": {"symbols": ["NAS100"], "start": "2020-01-01", "split": "2024-01-01"},
+        "params": {
+            "windows": {"label": "Trading windows", "type": "choice", "default": "both", "choices": ["both", "asian", "ny"],
+                        "labels": ["Asian + NY morning", "Asian only (20:00–00:00)", "NY morning only (08:30–12:00)"],
+                        "help": "Which sessions may produce trades (New York time). The sweep and the trigger must both "
+                                "happen inside the window."},
+            "bias": {"label": "Daily bias", "type": "choice", "default": "daily", "choices": ["daily", "none"],
+                     "labels": ["Required (playbook)", "Off — both directions"],
+                     "help": "Playbook: trade only in the direction of yesterday's daily close vs the close before it. "
+                             "Off = test the setup without the bias."},
+            "bias_body": {"label": "Indecision: body < (× range)", "type": "number", "default": 0.3, "min": 0, "max": 0.9, "step": 0.05,
+                          "help": "If yesterday's daily body is smaller than this share of its high–low range, it is "
+                                  "indecision and the day is skipped. Playbook: 0.30 (test 0.20–0.40)."},
+            "levels": {"label": "HTF levels", "type": "choice", "default": "all", "choices": ["all", "h4d1", "d1", "none"],
+                       "labels": ["1H + 4H + daily FVGs", "4H + daily FVGs", "Daily FVGs only", "Off — no tap needed"],
+                       "help": "Which fair value gaps count as the higher-timeframe level that price must tap (first "
+                               "touch, in the bias direction) before the entry."},
+            "tap_since": {"label": "Tap must happen since", "type": "choice", "default": "day", "choices": ["day", "window"],
+                          "labels": ["Start of the trading day", "Start of the window"],
+                          "help": "How recent the level tap must be: any time since 17:00 NY (the trading day), or inside "
+                                  "the current window."},
+            "zone_age_days": {"label": "FVG max age (days)", "type": "number", "default": 20, "min": 1, "max": 365, "step": 1,
+                              "help": "A gap first touched later than this many days after it formed no longer counts — "
+                                      "very old gaps rarely matter."},
+            "sweep_asian": {"label": "Sweep: Asian high/low", "type": "bool", "default": True,
+                            "help": "The 20:00–00:00 range of the current trading day (usable in the NY window)."},
+            "sweep_pd": {"label": "Sweep: previous day high/low", "type": "bool", "default": True,
+                         "help": "Yesterday's daily candle high and low."},
+            "sweep_ny": {"label": "Sweep: prior NY session high/low", "type": "bool", "default": True,
+                         "help": "The high and low of the most recent finished 08:30–12:00 NY session."},
+            "sweep_eq": {"label": "Sweep: equal highs/lows", "type": "bool", "default": True,
+                         "help": "Two 15m swing highs (or lows) of the last 48 h at almost the same price — resting "
+                                 "stops sit beyond them."},
+            "sweep_side": {"label": "Swept side", "type": "choice", "default": "any", "choices": ["any", "opposite"],
+                           "labels": ["High or low (playbook)", "Opposite side only"],
+                           "help": "Playbook: any marked high or low counts. Opposite only = longs need a LOW swept "
+                                   "(sell stops taken), shorts a HIGH — the classic ICT reading."},
+            "eq_tol_atr": {"label": "Equal = within (× 15m ATR)", "type": "number", "default": 0.1, "min": 0.02, "max": 1, "step": 0.02,
+                           "help": "How close two swings must be to count as equal: 0.1 = a tenth of a normal 15m candle "
+                                   "(≈ 2–3 NAS100 points)."},
+            "trigger_tf": {"label": "Trigger timeframe", "type": "choice", "default": "m5", "choices": ["m5", "m15", "auto"],
+                           "labels": ["5 minutes (playbook)", "15 minutes", "Highest FVG of 5/4/3/2/1m"],
+                           "help": "Candles used for the leg, its FVGs and the inversion close. Highest FVG: during the leg "
+                                   "into the level, the highest of 5m, 4m, 3m, 2m and 1m that left an FVG is watched, and a "
+                                   "close of THAT timeframe through its newest gap is the entry — pair it with the stop "
+                                   "beyond the leg. Needs 1m history (first run downloads it, several minutes). Exits are "
+                                   "checked on 1m until the next 5m candle, then on 5m."},
+            "stop": {"label": "Stop placement", "type": "choice", "default": "inversion", "choices": ["inversion", "leg"],
+                     "labels": ["Beyond the inversion candle", "Beyond the leg's extreme"],
+                     "help": "Playbook: just beyond the candle that closed through the gap (tight). Leg = beyond the "
+                             "low (longs) / high (shorts) of the leg after the sweep — wider, survives more noise."},
+            "min_stop_atr": {"label": "Min stop (× 5m ATR, 0 = off)", "type": "number", "default": 0, "min": 0, "max": 5, "step": 0.25,
+                             "help": "Widen any stop closer than this many normal 5m candles. 1.0 ≈ 15–25 NAS100 points. "
+                                     "A minimum stop turned MMXM from negative to positive."},
+            "target": {"label": "Target", "type": "choice", "default": "liquidity", "choices": ["liquidity", "fixed"],
+                       "labels": ["Nearest 1H liquidity (playbook)", "Fixed R (min reward)"],
+                       "help": "Liquidity = the nearest untaken 1H swing high (longs) / low (shorts) that is at least the "
+                               "minimum reward away; none → no trade. Fixed = exactly the minimum reward in R."},
+            "min_rr": {"label": "Minimum reward (R)", "type": "number", "default": 1.5, "min": 0.5, "max": 5, "step": 0.1,
+                       "help": "The target must be at least this many times the risk away. Playbook: 1.5 (test 1.2–2)."},
+            "tp_on": {"label": "TP on the swing's", "type": "choice", "default": "body", "choices": ["body", "wick"],
+                      "labels": ["Body (playbook)", "Wick"],
+                      "help": "Place the take-profit at the swing candle's body (fills more often) or at its wick."},
+            "max_trades_day": {"label": "Max trades per day", "type": "int", "default": 2, "min": 1, "max": 5,
+                               "help": "Across both windows of one trading day (17:00 → 17:00 NY). Playbook: 2."},
+            "max_losses_day": {"label": "Stop after losses", "type": "int", "default": 2, "min": 1, "max": 5,
+                               "help": "No more trades that day after this many losses."},
+            "stop_after_win": {"label": "Stop for the day after a win", "type": "bool", "default": True,
+                               "help": "Playbook: one winner and you are done for the day."},
+            "news": {"label": "News filter (CPI / NFP)", "type": "bool", "default": True,
+                     "help": "No entries in the first 30 minutes after a CPI or jobs (NFP) release at 08:30 NY."},
+            "asian_cost_mult": {"label": "Asian cost ×", "type": "number", "default": 2, "min": 1, "max": 5, "step": 0.5,
+                                "help": "Spreads are wider in Asian hours: trades in that window pay this many times the "
+                                        "normal cost."},
+        },
+    },
 }
+
+
+_NY_OFFSETS: dict[int, int] = {}
+
+
+def near_ifvg_window(t: int) -> bool:
+    """True if t (unix s) falls in an IFVG trading window (Asian 20:00–00:00, NY 08:30–12:00 New York) or in the
+    IFVG_M1_LOOKBACK_MIN minutes before one — the only 1m candles the "auto" trigger reads."""
+    hour = t // 3600
+    off = _NY_OFFSETS.get(hour)
+    if off is None:
+        off = _NY_OFFSETS[hour] = int(datetime.fromtimestamp(hour * 3600, timezone.utc).astimezone(news.NY).utcoffset().total_seconds())
+    m = (t + off) % 86400 // 60
+    lb = IFVG_M1_LOOKBACK_MIN
+    return 20 * 60 - lb <= m < 24 * 60 or 8 * 60 + 30 - lb <= m < 12 * 60
 
 
 def find_engine():
@@ -242,7 +368,11 @@ class Backtests:
         bid = uuid.uuid4().hex[:12]
         if not s["name"]:
             spec, p = STRATEGIES[s["strategy"]], s["params"]
-            what = {"pbtheory": lambda: f"{p['zone_tfs'].upper()} zones × {p['target']}" + (" · with trend" if p["with_trend"] else ""),
+            what = {"pbtheory": lambda: f"{p['zone_tfs'].upper()} zones × {p['target']}" + (" · with trend" if p["with_trend"] else "")
+                    + (" · pull-back stop" if p["stop"] == "leg" else ""),
+                    "ifvg": lambda: f"{p['stop']} stop × {'1H liquidity' if p['target'] == 'liquidity' else 'fixed'} ≥ {p['min_rr']}R"
+                    + ("" if p["windows"] == "both" else f" · {p['windows']} only")
+                    + {"m5": "", "m15": " · 15m trigger", "auto": " · 1–5m trigger"}[p["trigger_tf"]],
                     "m4h": lambda: f"{p['entry']} × {p['target']}" + ("" if p["filter"] == "none" else f" · {p['filter']}")}.get(
                 s["strategy"], lambda: s["tf"].upper())()
             s["name"] = f"{spec['name'].split(' (')[0]} · {what} · {len(s['symbols'])} market" + ("s" if len(s["symbols"]) > 1 else "")
@@ -269,11 +399,15 @@ class Backtests:
             raise RuntimeError("backtest engine not installed (build scanner/backtester)")
         t0 = time.time()
         spec = STRATEGIES[s["strategy"]]
-        tfs = spec.get("tfs") or {s["tf"]: 0}
+        tfs = dict(spec.get("tfs") or {s["tf"]: 0})
         fill_tf = list(tfs)[-1]
+        if s["strategy"] == "ifvg" and s["params"].get("trigger_tf") == "auto":
+            tfs["m1"] = 0  # only the hours around the trading windows are sent (see near_ifvg_window)
         syms = s["symbols"]
         head = {"strategy": s["strategy"], "params": s["params"], "risk_pct": s["risk_pct"], "split_at": s["split_at"],
                 "mc_runs": s["mc_runs"], "seed": 7}
+        if s["strategy"] == "ifvg":
+            head["events"] = news.events()
         # Markets are written to the engine one at a time so only one market's candles sit in Python memory.
         proc = subprocess.Popen([engine], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
@@ -292,6 +426,10 @@ class Backtests:
                     w(b"[")
                     count = 0
                     for batch in self.charts.history_batches(sym, tf, s["start"] - warm * 86400, s["end"]):
+                        if tf == "m1":
+                            batch = [r for r in batch if near_ifvg_window(r[0])]
+                            if not batch:
+                                continue
                         w((b"," if count else b"") + json.dumps(batch, separators=(",", ":"))[1:-1].encode())
                         count += len(batch)
                         if total + count > MAX_CANDLES:
