@@ -6,17 +6,23 @@ import html
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from ..accounts import Accounts
+from ..chartdata import ChartData
+from ..store import Store
 from ..config import (ALERT_SETUPS, DASH_PASSWORD, DASH_USER, DASHBOARD_SETUPS, DASHBOARD_SYMBOLS, DATA_SOURCE, DRAW_BRIDGE,
                       DRAW_ORIGINS, FEED_TOKEN, M4H_SYMBOLS, SHOW_GRADES, SYMBOLS, TIMEFRAMES, WINDOW)
 from ..engine.core import TF_SECONDS, make_bars
 from ..engine.cycles import KIND_TF, chart_cycles
+from .platform import COOKIE, create_router
 
 STATIC = Path(__file__).parent / "static"
+TERMINAL = Path(__file__).parent / "terminal"  # built single-page app (scanner/terminal → npm run build)
 ACTIVE = ("watch", "armed", "limit", "triggered")
 DASH_SYMS = tuple(s for s in (DASHBOARD_SYMBOLS or SYMBOLS) if s in SYMBOLS)
 FILT = {"grades": SHOW_GRADES, "symbols": DASHBOARD_SYMBOLS, "kinds": DASHBOARD_SETUPS}
@@ -43,21 +49,39 @@ def _page(title, body):
 def create_app(store, scanner=None):
     app = FastAPI(title="ICT Scanner", docs_url=None, redoc_url=None)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    data_dir = Path(store.path).parent
+    accounts = Accounts(data_dir / "platform.db")
+    accounts.ensure_admin(DASH_USER, DASH_PASSWORD)
+    hist_db = data_dir / "hist-m4h.db"  # one-year research history (46 markets); fallback when there is no Open API
+    charts = ChartData(data_dir / "chart.db", store, getattr(scanner, "client", None),
+                       hist=Store(hist_db) if hist_db.exists() else None)
+    app.include_router(create_router(store, scanner, accounts, charts))
 
     @app.middleware("http")
     async def static_revalidate(request: Request, call_next):
         resp = await call_next(request)
-        if request.url.path.startswith("/static/"):
+        path = request.url.path
+        if path.startswith("/app/assets/"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"  # content-hashed file names
+        elif path.startswith("/static/") or path.startswith("/app"):
             resp.headers["Cache-Control"] = "no-cache"  # always revalidate (ETag) so updates show up at once
         return resp
 
     if DASH_PASSWORD:
         @app.middleware("http")
         async def basic_auth(request: Request, call_next):
-            if (request.url.path == "/healthz" or (DRAW_BRIDGE and request.url.path.startswith("/api/draw"))
-                    or request.url.path.startswith("/api/feed/")  # checks its own read-only key (feed_ok)
-                    or _authorised(request.headers.get("authorization", ""))):
+            path = request.url.path
+            if (path == "/healthz" or (DRAW_BRIDGE and path.startswith("/api/draw"))
+                    or path.startswith("/api/feed/")  # checks its own read-only key (feed_ok)
+                    or path == "/app" or path.startswith("/app/")  # terminal files; its API calls need a login
+                    or path == "/api/v2/auth/login"
+                    or _authorised(request.headers.get("authorization", ""))
+                    or accounts.user_for(request.cookies.get(COOKIE))):
                 return await call_next(request)
+            if path.startswith("/api/v2/"):
+                return JSONResponse({"detail": "login required"}, status_code=401)
+            if not path.startswith("/api/") and "text/html" in request.headers.get("accept", ""):
+                return RedirectResponse(f"/app/#/login?next={quote(path)}")  # browsers log in on the terminal
             return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="ICT Scanner"'})
 
     if DRAW_BRIDGE:
@@ -347,35 +371,19 @@ def create_app(store, scanner=None):
 
     @app.get("/backtest")
     def backtest_page():
-        return page("backtest.html")
-
-    @app.get("/api/backtest")
-    def backtest(full: bool = False):
-        out = {}
-        for part in ("in-sample", "out-of-sample"):
-            rep = store.get_meta(f"backtest:{part}")
-            if rep and not full:
-                rep = {k: v for k, v in rep.items() if k != "trades"}
-            out[part] = rep
-        out["variants"] = store.get_meta("backtest_variants:in-sample", {})
-        return out
+        return RedirectResponse("/app/#/backtest")  # S1–S4 backtest page removed 2026-12-20; backtests live in the terminal
 
     @app.get("/api/setup/{sid}")
     def setup(sid: str):
         s = store.setup(sid)
         if not s:
             raise HTTPException(404, "unknown setup")
-        rep = store.get_meta("backtest:in-sample")
         if s["setup"] == "MMXM":
             mm = store.get_meta("backtest:mmxm")
             mode = s["id"].split("-")[2] if s["id"].count("-") >= 4 else None
             if mm and mode:
                 s["backtest"] = {"setup": mm["by_mode"].get(mode), "setup_symbol": mm["by_mode_symbol"].get(f"{mode} {s['symbol']}"),
                                  "period": mm["period"], "label": f"MMXM {mode}"}
-        elif rep:
-            s["backtest"] = {"setup": rep["by_setup"].get(s["setup"]),
-                             "setup_symbol": rep["by_setup_symbol"].get(f"{s['setup']} {s['symbol']}"),
-                             "period": f"{rep['from'][:10]} → {rep['to'][:10]} (in-sample)"}
         return s
 
     @app.get("/api/notifications")
@@ -404,6 +412,13 @@ def create_app(store, scanner=None):
             raise HTTPException(503, "scanner not running")
         scanner.scan_now.set()
         return {"ok": True}
+
+    @app.get("/app")
+    def terminal_root():
+        return RedirectResponse("/app/")
+
+    if (TERMINAL / "index.html").exists():
+        app.mount("/app", StaticFiles(directory=TERMINAL, html=True), name="terminal")
 
     return app
 

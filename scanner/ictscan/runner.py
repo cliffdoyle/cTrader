@@ -14,7 +14,6 @@ from .engine import mmxm, orderblocks, pbtheory, pbtheory_live, pdsweep, pdsweep
 from .engine.context import Context
 from .engine.core import atr_series, find_swings, index_at, make_bars, structure
 from .engine.mmxm_live import live_setups
-from .engine.setups import detect_all
 from .engine.smt import PAIRS as SMT_PAIRS, meta_key as smt_meta_key, smt_summary
 from .engine.topdown import topdown
 from .mcp import MCPUnavailable
@@ -55,7 +54,6 @@ class Scanner:
     def scan_once(self):
         t0 = time.time()
         server_now = parse(self.client.call("get_server_time")["utcTime"])
-        new_symbols = {sym for sym in SYMBOLS if self.store.last_bar_t(sym, "m5") is None}
         fetched = 0
         for sym in SYMBOLS:
             for tf in TIMEFRAMES:
@@ -82,9 +80,6 @@ class Scanner:
                     index_bars[sym] = bars
                 ctx = Context(sym, bars, cfg, PARAMS)
                 self.store.save_snapshot(sym, topdown(ctx))
-                # A newly added symbol's backfilled history is pre-marked as read, like the first ever scan.
-                quiet = server_now.isoformat() if sym in new_symbols else quiet_before
-                new_notes += self.store.save_setups(detect_all(ctx), quiet, offline_since)
             except Exception as e:  # one bad symbol must not stop the others
                 log.exception("analysis failed for %s", sym)
                 errors.append(f"{sym}: {e}")
