@@ -1,0 +1,7 @@
+[package]
+name = "nova-ict"
+version = "0.1.0"
+edition = "2021"
+description = "ICT detection shared by the Nova chart and the Nova backtest engine: swings, structure, FVG/IFVG, liquidity, sessions"
+
+[dependencies]

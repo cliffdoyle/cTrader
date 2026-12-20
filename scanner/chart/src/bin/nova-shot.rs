@@ -11,12 +11,14 @@
 //!           · {"kind": "hline", p, t0?, t1?, color, dash?, width?, label?, tag?, fit?}
 //!           · {"kind": "line", t0, p0, t1, p1, color, width?, dash?} · {"kind": "marker", t, p, text, color, below?}
 //!           colours "#rrggbb" or "#rrggbbaa".
-//! Panels may also carry "drawings" (the terminal's saved drawings: trend, rect, fib, long, text, …) with "pip"/"unit".
+//! Panels may also carry "drawings" (the terminal's saved drawings: trend, rect, fib, long, text, …) with "pip"/"unit",
+//! and "ict" (ICT overlay switches, e.g. {"fvg": true, "fvgHtf": [3600], "pd": true}) with "htf" bars by timeframe
+//! seconds ({"3600": [[t, o, h, l, c, v], ...]}).
 //! `nova-shot --bench` renders a synthetic 5,000-bar chart 50 times and prints the timing.
 
 use nova_chart::text::{Fonts, Weight};
 use nova_chart::series::Style;
-use nova_chart::spec::{color, drawings_state, overlay, pane, series, DrawStateJson, LineSpec, Ov, PaneSpec};
+use nova_chart::spec::{color, drawings_state, ict, overlay, pane, series, DrawStateJson, IctJson, LineSpec, Ov, PaneSpec};
 use nova_chart::theme::{DARK, LIGHT};
 use nova_chart::{Bar, Chart};
 use serde::Deserialize;
@@ -64,6 +66,11 @@ struct Panel {
     pip: f64,
     #[serde(default)]
     unit: String,
+    /// ICT overlays (`spec::IctJson`) and the higher-timeframe bars they use, keyed by timeframe seconds.
+    #[serde(default)]
+    ict: Option<IctJson>,
+    #[serde(default)]
+    htf: std::collections::BTreeMap<String, Vec<[f64; 6]>>,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +121,14 @@ fn render_panel(p: Panel, w: f32, h: f32, dpr: f32, dark: bool) -> Chart {
     c.panes = p.panes.into_iter().map(pane).collect();
     c.style = Style::from_u32(p.style);
     c.drawings = drawings_state(DrawStateJson { items: p.drawings, pip: p.pip, unit: p.unit, ..Default::default() });
+    for (tf, rows) in p.htf {
+        if let Ok(tf) = tf.parse::<i64>() {
+            c.set_htf(tf, rows.iter().map(|r| Bar { t: r[0] as i64, o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }).collect());
+        }
+    }
+    if let Some(j) = p.ict {
+        c.set_ict(ict(j));
+    }
     if let Some(v) = p.view {
         c.fit_time(v.from, v.to, v.margin);
     }

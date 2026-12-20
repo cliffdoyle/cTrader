@@ -5,7 +5,7 @@ import type { Bar, Highlight, PriceAlert, Quote, SymbolInfo, TF } from "../../ty
 import { TF_SEC, bucket, fmtPrice, nyLocalToUnix, nyZoneTag } from "../../lib/time";
 import { ema } from "../../lib/indicators";
 import { PALETTE, useTheme, type Palette } from "../../lib/theme";
-import { NovaChart, STYLES, type ChartInfo, type Layers, type Overlay, type ScaleMode } from "../../chart/nova/novaChart";
+import { NovaChart, STYLES, type ChartInfo, type IctSettings, type Layers, type Overlay, type ScaleMode } from "../../chart/nova/novaChart";
 import type { Drawing } from "./drawings";
 import { DrawController, type NovaTool } from "./novaDrawings";
 import { ContextMenu, DrawToolbar, ObjectTree, SelectionBar, toolHint, type Ctx } from "./NovaDrawUI";
@@ -14,11 +14,35 @@ import { DrawingSettings } from "./DrawingSettings";
 const TFS: TF[] = ["m1", "m5", "m15", "m30", "h1", "h4", "d1", "w1"];
 const TF_SHORT: Record<TF, string> = { m1: "1m", m5: "5m", m15: "15m", m30: "30m", h1: "1h", h4: "4h", d1: "1d", w1: "1w" };
 const EMA_COLORS: Record<number, string> = { 20: "#c9a23f", 50: "#4a7fb0", 200: "#8c6bc2" };
-type Ind = { vol: boolean; swings: boolean; sessions: boolean; ema20: boolean; ema50: boolean; ema200: boolean; pdhl: boolean };
-const IND_DEFAULT: Ind = { vol: true, swings: true, sessions: true, ema20: false, ema50: false, ema200: false, pdhl: true };
-const IND_LABEL: Record<keyof Ind, string> = {
-  vol: "Volume pane", swings: "Swing points", sessions: "Session breaks (17:00 NY)", ema20: "EMA 20", ema50: "EMA 50", ema200: "EMA 200", pdhl: "Previous day high / low",
+type Ind = {
+  vol: boolean; swings: boolean; sessions: boolean; ema20: boolean; ema50: boolean; ema200: boolean; pdhl: boolean;
+  fvg: boolean; fvgH1: boolean; fvgH4: boolean; fvgD1: boolean; ifvg: boolean; fvgFilled: boolean; bos: boolean;
+  pw: boolean; sess: boolean; eq: boolean; kz: boolean; opens: boolean;
 };
+const IND_DEFAULT: Ind = {
+  vol: true, swings: true, sessions: true, ema20: false, ema50: false, ema200: false, pdhl: true,
+  fvg: false, fvgH1: false, fvgH4: false, fvgD1: false, ifvg: false, fvgFilled: false, bos: false,
+  pw: false, sess: false, eq: false, kz: false, opens: false,
+};
+const IND_LABEL: Record<keyof Ind, string> = {
+  vol: "Volume pane", swings: "Swing points", sessions: "Session breaks (17:00 NY)", ema20: "EMA 20", ema50: "EMA 50", ema200: "EMA 200",
+  pdhl: "Previous day high / low", fvg: "FVG (chart timeframe)", fvgH1: "1H FVG", fvgH4: "4H FVG", fvgD1: "Daily FVG",
+  ifvg: "Inverse FVG (IFVG)", fvgFilled: "Show filled FVGs", bos: "BOS / CHoCH", pw: "Previous week high / low",
+  sess: "Asia / London / NY highs & lows", eq: "Equal highs / lows", kz: "Killzones (Asia, London, NY AM / PM)", opens: "Day, midnight & week opens",
+};
+/** Indicators menu sections; the ICT ones are computed in Rust by the code the backtest engine uses (`scanner/ict`). */
+const IND_GROUPS: [string, (keyof Ind)[]][] = [
+  ["Chart", ["vol", "sessions", "ema20", "ema50", "ema200"]],
+  ["ICT · imbalances", ["fvg", "fvgH1", "fvgH4", "fvgD1", "ifvg", "fvgFilled"]],
+  ["ICT · structure", ["swings", "bos"]],
+  ["ICT · liquidity", ["pdhl", "pw", "sess", "eq"]],
+  ["ICT · time", ["kz", "opens"]],
+];
+const ictFrom = (ind: Ind): IctSettings => ({
+  fvg: ind.fvg, fvgHtf: [ind.fvgH1 && 3600, ind.fvgH4 && 14400, ind.fvgD1 && 86400].filter((x): x is number => !!x),
+  ifvg: ind.ifvg, filled: ind.fvgFilled, swings: ind.swings, structure: ind.bos, pd: ind.pdhl, pw: ind.pw, sessions: ind.sess,
+  eq: ind.eq, killzones: ind.kz, opens: ind.opens,
+});
 const PAGE = 1500;
 
 type View = { style: number; mode: ScaleMode; inverted: boolean; magnet: boolean; volH: number };
@@ -29,22 +53,6 @@ function loadJson<T>(key: string, dflt: T): T {
   } catch {
     return dflt;
   }
-}
-
-/** Fractal swing highs/lows (3 candles each side), marked at the candle's middle. */
-function swings(bars: Bar[], color: string, half: number): Overlay[] {
-  const out: Overlay[] = [];
-  for (let i = 3; i < bars.length - 3; i++) {
-    let hi = true, lo = true;
-    for (let k = i - 3; k <= i + 3; k++) {
-      if (k === i) continue;
-      if (bars[k].high >= bars[i].high) hi = false;
-      if (bars[k].low <= bars[i].low) lo = false;
-    }
-    if (hi) out.push({ kind: "marker", t: bars[i].time + half, p: bars[i].high, text: "", color, below: false });
-    if (lo) out.push({ kind: "marker", t: bars[i].time + half, p: bars[i].low, text: "", color, below: true });
-  }
-  return out;
 }
 
 /** The scanner's highlight (AI review / setup checklist) as overlays. */
@@ -93,7 +101,6 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
   const overRef = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<NovaChart | null>(null);
   const barsRef = useRef<Bar[]>([]);
-  const pdRef = useRef<{ high: number; low: number } | null>(null);
   const lastLines = useRef<(number | null)[]>([]);
   const olderRef = useRef({ done: false });
   const olderP = useRef<Promise<boolean> | null>(null);
@@ -194,11 +201,6 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     });
     lastLines.current = lines.map((l) => l.values[l.values.length - 1] ?? null);
     const overlays: Overlay[] = [];
-    if (ind.swings) overlays.push(...swings(bars, pal.swing, TF_SEC[state.current.tf] / 2));
-    if (ind.pdhl && pdRef.current) {
-      overlays.push({ kind: "hline", p: pdRef.current.high, color: pal.swing, dash: true, label: "PDH", tag: true, fit: false });
-      overlays.push({ kind: "hline", p: pdRef.current.low, color: pal.swing, dash: true, label: "PDL", tag: true, fit: false });
-    }
     for (const a of (alerts || []).filter((a) => a.active && a.symbol === sym.symbol)) {
       overlays.push({ kind: "hline", p: a.price, color: pal.accent, dash: true, label: "Alert", tag: true, fit: false });
     }
@@ -415,24 +417,29 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     return () => window.removeEventListener("keydown", onKey);
   }, [ctl]);
 
-  // previous day high / low
+  // higher-timeframe bars for the ICT overlays (1H / 4H / D FVGs, previous day / week, opens), refreshed every minute
   useEffect(() => {
-    let cancelled = false;
-    pdRef.current = null;
-    if (ind.pdhl) {
-      api.get<{ bars: Bar[] }>(`/bars/${sym.symbol}/d1?n=3`).then((r) => {
-        const prev = r.bars[r.bars.length - 2];
-        if (!cancelled && prev) {
-          pdRef.current = { high: prev.high, low: prev.low };
-          relayer();
-        }
-      }).catch(() => {});
-    }
-    relayer();
+    const ch = chartRef.current;
+    if (!ready || !ch) return;
+    let off = false;
+    const want: [TF, number, number][] = [];
+    if (ind.fvgH1) want.push(["h1", 3600, 1500]);
+    if (ind.fvgH4) want.push(["h4", 14400, 800]);
+    if (ind.fvgD1 || ind.pdhl || ind.pw || ind.opens) want.push(["d1", 86400, 300]);
+    if (ind.pw || ind.opens) want.push(["w1", 604800, 60]);
+    for (const s of [3600, 14400, 86400, 604800]) ch.setHtf(s, []);
+    const load = () =>
+      Promise.all(want.map(([t, secs, n]) => api.get<{ bars: Bar[] }>(`/bars/${sym.symbol}/${t}?n=${n}`)
+        .then((r) => !off && ch.setHtf(secs, r.bars)).catch(() => {})))
+        .then(() => !off && schedule());
+    load();
+    const timer = want.length ? window.setInterval(load, 60_000) : 0;
+    schedule();
     return () => {
-      cancelled = true;
+      off = true;
+      window.clearInterval(timer);
     };
-  }, [sym.symbol, ind.pdhl, relayer]);
+  }, [ready, sym.symbol, ind.fvgH1, ind.fvgH4, ind.fvgD1, ind.pdhl, ind.pw, ind.opens, schedule]);
 
   // settings
   useEffect(() => {
@@ -443,6 +450,7 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     ch.setStyle(view.style);
     ch.setScale(view.mode, view.inverted);
     ch.setFlags(ind.sessions, false);
+    ch.setIct(ictFrom(ind));
     ctl.magnet = view.magnet;
     relayer();
   }, [ind, view, ready, relayer, ctl]);
@@ -731,12 +739,17 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
         <div className="dropdown">
           <button className="icon-pill" title="Indicators" onClick={() => setMenu(menu === "ind" ? null : "ind")}><LayersIcon size={15} /></button>
           {menu === "ind" && (
-            <div className="menu right" onMouseLeave={() => setMenu(null)}>
-              {(Object.keys(IND_LABEL) as (keyof Ind)[]).map((k) => (
-                <label key={k} className="menu-item">
-                  <input type="checkbox" checked={ind[k]} onChange={() => setInd({ ...ind, [k]: !ind[k] })} />
-                  <span>{IND_LABEL[k]}</span>
-                </label>
+            <div className="menu right ind-menu" onMouseLeave={() => setMenu(null)}>
+              {IND_GROUPS.map(([title, keys]) => (
+                <div key={title}>
+                  <div className="menu-title">{title}</div>
+                  {keys.map((k) => (
+                    <label key={k} className="menu-item">
+                      <input type="checkbox" checked={ind[k]} onChange={() => setInd({ ...ind, [k]: !ind[k] })} />
+                      <span>{IND_LABEL[k]}</span>
+                    </label>
+                  ))}
+                </div>
               ))}
             </div>
           )}

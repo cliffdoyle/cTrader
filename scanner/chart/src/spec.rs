@@ -4,6 +4,7 @@
 use serde::Deserialize;
 
 use crate::chart::drawings::{DrawState, Drawing, FibLevel, FibStyle, Kind, LabelH, LabelV, Pt};
+use crate::chart::ict::Ict;
 use crate::chart::{Chart, Overlay};
 use crate::series::{Pane, PaneKind, Series};
 use crate::theme::{rgb, Rgba};
@@ -275,6 +276,54 @@ pub fn drawings_state(s: DrawStateJson) -> DrawState {
 pub fn set_drawings_json(chart: &mut Chart, json: &str) -> Result<(), String> {
     let s: DrawStateJson = serde_json::from_str(json).map_err(|e| e.to_string())?;
     chart.drawings = drawings_state(s);
+    Ok(())
+}
+
+/// ICT overlay switches (`chart::ict::Ict`); missing fields keep their defaults.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IctJson {
+    #[serde(default)]
+    pub fvg: bool,
+    #[serde(default)]
+    pub fvg_htf: Vec<i64>,
+    #[serde(default)]
+    pub ifvg: bool,
+    #[serde(default)]
+    pub filled: bool,
+    pub fvg_max: Option<usize>,
+    pub fvg_min_atr: Option<f64>,
+    #[serde(default)]
+    pub swings: bool,
+    pub swing_n: Option<usize>,
+    #[serde(default)]
+    pub structure: bool,
+    #[serde(default)]
+    pub pd: bool,
+    #[serde(default)]
+    pub pw: bool,
+    #[serde(default)]
+    pub sessions: bool,
+    #[serde(default)]
+    pub eq: bool,
+    #[serde(default)]
+    pub killzones: bool,
+    #[serde(default)]
+    pub opens: bool,
+}
+
+pub fn ict(j: IctJson) -> Ict {
+    let d = Ict::default();
+    Ict {
+        fvg: j.fvg, fvg_htf: j.fvg_htf, ifvg: j.ifvg, filled: j.filled, fvg_max: j.fvg_max.unwrap_or(d.fvg_max).clamp(1, 50),
+        fvg_min_atr: j.fvg_min_atr.unwrap_or(d.fvg_min_atr).max(0.0), swings: j.swings, swing_n: j.swing_n.unwrap_or(d.swing_n).clamp(1, 10),
+        structure: j.structure, pd: j.pd, pw: j.pw, sessions: j.sessions, eq: j.eq, killzones: j.killzones, opens: j.opens,
+    }
+}
+
+pub fn set_ict_json(chart: &mut Chart, json: &str) -> Result<(), String> {
+    let j: IctJson = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    chart.set_ict(ict(j));
     Ok(())
 }
 

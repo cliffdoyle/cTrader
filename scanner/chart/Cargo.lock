@@ -164,11 +164,16 @@ name = "nova-chart"
 version = "0.1.0"
 dependencies = [
  "fontdue",
+ "nova-ict",
  "png",
  "serde",
  "serde_json",
  "tiny-skia",
 ]
+
+[[package]]
+name = "nova-ict"
+version = "0.1.0"
 
 [[package]]
 name = "png"

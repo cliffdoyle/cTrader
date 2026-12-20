@@ -108,17 +108,18 @@ the app into `ictscan/web/terminal/`, which FastAPI serves at `/app/` (commit th
   and converts the quote currency to USD with live quotes. Portfolio, Backtests, Live trades, Journal and Alerts pages are
   placeholders for the next phase.
 
-## Nova chart (`chart/`, Rust, 2026-12-20 — phases 0, 1, 2, 4-lite, 5)
+## Nova chart (`chart/`, Rust, 2026-12-20 — phases 0, 1, 2, 3 (ICT overlays), 4-lite, 5)
 One renderer for the browser chart and the server-side backtest screenshots (plan: session plan.md). Crate
 `nova-chart`: `chart.rs` (bars, viewport = bar spacing + right offset, price scale, New York trading-day time axis
 — 17:00 NY day break, labels ranked year/month/day/12h/4h/1h/30m/15m/5m, no overlaps —, series, panes, grid, axes,
 last-price label, legend, overlays), `drawings.rs` (user drawings: rendering, hit-testing, handles, time ↔ bar
-mapping), `series.rs` (styles, scale modes, line series, panes, Heikin Ashi), `spec.rs`
-(JSON for overlays/lines/panes/drawings, shared by the browser and `nova-shot`), `text.rs` (fontdue, embedded Inter subset —
+mapping), `ict.rs` (ICT overlays), `series.rs` (styles, scale modes, line series, panes, Heikin Ashi), `spec.rs`
+(JSON for overlays/lines/panes/drawings/ICT, shared by the browser and `nova-shot`), `text.rs` (fontdue, embedded Inter subset —
 OFL, `assets/`), `scale.rs`, `time.rs`, `theme.rs` (cream/dark).
 Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's generic fill cost ~10 µs per call).
-- **Phase 1 — Terminal chart on Nova (beta).** The Terminal header has a **Classic / Nova β** switch (saved per
-  browser, `nova.engine`); Classic is lightweight-charts with the original drawing layer.
+- **Default engine (2026-12-20):** the Terminal opens on **Nova**; Classic stays one click away (`nova.engine.v2`).
+- **Phase 1 — Terminal chart on Nova.** The Terminal header has a **Nova / Classic** switch (saved per
+  browser); Classic is lightweight-charts with the original drawing layer.
   `components/chart/NovaChartPanel.tsx`: styles candles / hollow / OHLC bars / line / area / baseline / Heikin Ashi;
   price scale Auto / Log / % (from the first visible close) / Inverted; volume pane with a draggable splitter;
   EMA 20/50/200 lines, swing markers, PDH/PDL, price-alert lines and the AI-review highlight as overlays;
@@ -159,8 +160,24 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   `size`, `levels`, `fib`, `tfs`, `hidden`, `locked`), so existing drawings show unchanged; Classic skips the kinds and hidden
   drawings it cannot draw but keeps them when it saves. A timeframe switch keeps the drawings and their undo history.
   `nova-shot` panels accept `drawings` (+ `pip`/`unit`) too.
+- **Phase 3 (part 1) — ICT overlays, 2026-12-20.** Detection lives in the shared crate **`ict/` (`nova-ict`)**, used
+  by both the chart and the backtester (`backtester/src/common.rs` re-exports its `swings`, `structure_state`,
+  `ny_offset`; outputs byte-identical to before on all four strategies): New York time / trading day / week, strict
+  fractal swings, close-based structure with BOS / CHoCH events, three-candle FVGs with first touch, inversion (a
+  close through the far side) and IFVG invalidation, equal highs / lows, session ranges, sweeps. `chart/src/ict.rs`
+  turns them into overlays, rebuilt when bars / settings change (≈ 1.4 ms for 1,500 bars + 1,500 1H bars):
+  FVGs of the chart timeframe and 1H / 4H / D (higher-timeframe gaps followed on the chart's own candles once the
+  chart data starts, labelled "1H FVG"), the 5 newest open gaps per side (touched ones fainter), optional filled
+  gaps, IFVGs (the other side's colour, outlined); swing markers (n = 3) and BOS / CHoCH (dashed level + tag);
+  previous day / week high-low, Asia (20:00–00:00) / London (02:00–05:00) / New York AM (08:30–12:00) highs and
+  lows and equal highs / lows (0.1 × ATR, last 48 h) — live levels run to the price axis with a tag, swept ones stop
+  faded at the sweep candle; killzone bands (Asia, London, NY AM, NY PM, last 5 days, ≤ 1h charts); day (17:00),
+  00:00 and week opens. Indicators menu sections Chart / ICT · imbalances / structure / liquidity / time (saved in
+  `nova.ind`); higher-timeframe bars (1H, 4H, D, W) are loaded only when a switch needs them and refreshed every
+  minute (`nc_set_htf`). `nova-shot` panels accept `ict` + `htf` too. Next in phase 3: standard indicators (SMA,
+  VWAP, ATR, RSI, MACD, Bollinger) in Rust, then news markers.
 - Browser: `npm run wasm` (in `terminal/`) builds `--target wasm32-unknown-unknown --features wasm` (plain C-ABI
-  exports in `wasm_api.rs`, no wasm-bindgen; with serde_json for layers ≈ 935 KB, 346 KB gzip) into
+  exports in `wasm_api.rs`, no wasm-bindgen; with serde_json for layers ≈ 1 MB, 370 KB gzip) into
   `terminal/src/chart/nova/nova_chart.wasm`; `novaChart.ts` blits frames into a canvas, the crosshair is a cheap
   overlay canvas. Test page `#/chart-lab`.
 - Server: `nova-shot < request.json > chart.png` (Docker stage `chart` → `/app/bin/nova-shot`, `ICTSCAN_SHOT_BIN`);

@@ -11,6 +11,13 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-20: **Nova default + phase 3 part 1 (ICT overlays).** New shared crate `scanner/ict` (nova-ict, no deps)
+  with swings / structure (BOS-CHoCH events) / FVG life / equal levels / sessions / trading days; backtester now
+  re-exports `swings`, `structure_state`, `ny_offset` from it — verified byte-identical JSON output vs the old binary
+  on a 150-day synthetic market for fib75 (22 trades), pbtheory (31), m4h (89), ifvg (80). Docker: both Rust stages
+  `COPY ict /ict` (path dependency `../ict`); the deploy tarball must include `ict`. Test-data gotcha: candles
+  without wicks (high = max(open, close)) never make strict fractals — consecutive candles share the peak.
+  Engine default switched with a new key `nova.engine.v2` (the old `nova.engine` was saved as "classic" for everyone).
 - 2026-12-20: **Nova chart phase 2 — drawing tools** (21 kinds, see README "Phase 2"). Rust renders + hit-tests
   (`chart/src/drawings.rs`, child module of `chart` via `#[path]` so it can use the renderer's private helpers), TS
   owns interaction (`novaDrawings.ts`) and UI (`NovaDrawUI.tsx`). Drawing times map like the classic layer: a bar's

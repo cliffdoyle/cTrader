@@ -41,104 +41,26 @@ pub fn atr_py(bars: &[Bar], len: usize) -> Vec<f64> {
     out
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Swing {
-    pub i: usize,
-    pub price: f64,
-    pub conf: usize,
-}
+/// Swings, close-based structure and New York time come from the shared `nova-ict` crate (the Nova chart draws
+/// the same swings, BOS/CHoCH, FVGs and sessions).
+pub use nova_ict::{ny_offset, structure_state, swings, Swing};
 
-/// core.find_swings: strict fractal highs/lows with `n` candles each side; confirmed at i + n.
-pub fn swings(bars: &[Bar], n: usize) -> (Vec<Swing>, Vec<Swing>) {
-    let (mut hs, mut ls) = (Vec::new(), Vec::new());
-    if bars.len() < 2 * n + 1 {
-        return (hs, ls);
+impl nova_ict::Candle for Bar {
+    fn t(&self) -> i64 {
+        self.t
     }
-    for i in n..bars.len() - n {
-        let b = bars[i];
-        let (mut hi, mut lo) = (true, true);
-        for k in i - n..=i + n {
-            if k == i {
-                continue;
-            }
-            if !(b.h > bars[k].h) {
-                hi = false;
-            }
-            if !(b.l < bars[k].l) {
-                lo = false;
-            }
-        }
-        if hi {
-            hs.push(Swing { i, price: b.h, conf: i + n });
-        }
-        if lo {
-            ls.push(Swing { i, price: b.l, conf: i + n });
-        }
+    fn o(&self) -> f64 {
+        self.o
     }
-    (hs, ls)
-}
-
-/// core.structure state after each candle: 1 bullish, -1 bearish, 0 undefined.
-pub fn structure_state(bars: &[Bar], highs: &[Swing], lows: &[Swing]) -> Vec<i8> {
-    let n = bars.len();
-    let mut st = vec![0i8; n];
-    let mut state: i8 = 0;
-    let mut prot: Option<(f64, usize)> = None;
-    let (mut hp, mut lp) = (0usize, 0usize);
-    let (mut last_h, mut last_l): (Option<Swing>, Option<Swing>) = (None, None);
-    let (mut broken_h, mut broken_l) = (vec![false; n], vec![false; n]);
-    for j in 0..n {
-        while hp < highs.len() && highs[hp].conf < j {
-            last_h = Some(highs[hp]);
-            hp += 1;
-        }
-        while lp < lows.len() && lows[lp].conf < j {
-            last_l = Some(lows[lp]);
-            lp += 1;
-        }
-        let c = bars[j].c;
-        let up_swing = last_h.map_or(false, |h| !broken_h[h.i] && c > h.price);
-        let dn_swing = last_l.map_or(false, |l| !broken_l[l.i] && c < l.price);
-        let up_prot = state == -1 && prot.map_or(false, |p| c > p.0);
-        let dn_prot = state == 1 && prot.map_or(false, |p| c < p.0);
-        let go_up = ((state == 1 || state == 0) && up_swing) || up_prot;
-        let go_dn = !go_up && (((state == -1 || state == 0) && dn_swing) || dn_prot);
-        if go_up {
-            let r = if up_swing {
-                let h = last_h.unwrap();
-                broken_h[h.i] = true;
-                h.i
-            } else {
-                prot.unwrap().1
-            };
-            let mut o = r;
-            for k in r..=j {
-                if bars[k].l < bars[o].l {
-                    o = k;
-                }
-            }
-            state = 1;
-            prot = Some((bars[o].l, o));
-        } else if go_dn {
-            let r = if dn_swing {
-                let l = last_l.unwrap();
-                broken_l[l.i] = true;
-                l.i
-            } else {
-                prot.unwrap().1
-            };
-            let mut o = r;
-            for k in r..=j {
-                if bars[k].h > bars[o].h {
-                    o = k;
-                }
-            }
-            state = -1;
-            prot = Some((bars[o].h, o));
-        }
-        st[j] = state;
+    fn h(&self) -> f64 {
+        self.h
     }
-    st
+    fn l(&self) -> f64 {
+        self.l
+    }
+    fn c(&self) -> f64 {
+        self.c
+    }
 }
 
 /// Segment tree: minimum of values[i..=j] (+inf when j < i) and "first index at or below a level" in O(log n),
@@ -228,36 +150,6 @@ pub fn aggregate(bars: &[Bar], secs: i64) -> Vec<Bar> {
     out
 }
 
-// ---- New York time (US DST since 2007: 2nd Sunday of March 02:00 → 1st Sunday of November 02:00) ----
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-fn year_of(t: i64) -> i64 {
-    let z = t.div_euclid(86400) + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    yoe + era * 400 + if mp >= 10 { 1 } else { 0 }
-}
-fn nth_sunday(y: i64, m: i64, nth: i64) -> i64 {
-    let d0 = days_from_civil(y, m, 1);
-    let wd = (d0 + 4).rem_euclid(7); // 0 = Sunday
-    d0 + (7 - wd) % 7 + 7 * (nth - 1)
-}
-pub fn ny_offset(t: i64) -> i64 {
-    let y = year_of(t);
-    let start = nth_sunday(y, 3, 2) * 86400 + 7 * 3600;
-    let end = nth_sunday(y, 11, 1) * 86400 + 6 * 3600;
-    if t >= start && t < end { -4 * 3600 } else { -5 * 3600 }
-}
 /// m4h.session_of: London 02:30–07:30, NY AM 07:30–11:30, Lunch 11:30–13:00, PM 13:00–16:45, Asia 18:00–02:30 (NY).
 pub fn session_of(t: i64) -> &'static str {
     let m = (t + ny_offset(t)).rem_euclid(86400) / 60;

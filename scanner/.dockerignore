@@ -7,3 +7,4 @@ install-autostart.ps1
 terminal/
 backtester/target/
 chart/target/
+ict/target/

@@ -1,11 +1,13 @@
 FROM rust:1-slim AS engine
 WORKDIR /src
+COPY ict /ict
 COPY backtester/Cargo.toml backtester/Cargo.lock* ./
 COPY backtester/src ./src
 RUN cargo build --release && strip target/release/nova-bt
 
 FROM rust:1-slim AS chart
 WORKDIR /src
+COPY ict /ict
 COPY chart/Cargo.toml chart/Cargo.lock* ./
 COPY chart/assets ./assets
 COPY chart/src ./src

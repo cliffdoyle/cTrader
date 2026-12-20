@@ -28,8 +28,9 @@ export function Terminal({ symbols, quotes, ai }: { symbols: SymbolInfo[]; quote
   const [aiOpen, setAiOpen] = useState(false);
   const [alerts, setAlerts] = useState<PriceAlert[]>([]);
   const layerRef = useRef<DrawingLayer | null>(null);
-  const [engine, setEngine] = useState<"classic" | "nova">(() => (localStorage.getItem("nova.engine") === "nova" ? "nova" : "classic"));
-  useEffect(() => localStorage.setItem("nova.engine", engine), [engine]);
+  // Nova is the default engine since phase 2 (a new key, so the earlier saved "classic" does not stick)
+  const [engine, setEngine] = useState<"classic" | "nova">(() => (localStorage.getItem("nova.engine.v2") === "classic" ? "classic" : "nova"));
+  useEffect(() => localStorage.setItem("nova.engine.v2", engine), [engine]);
 
   const loadAlerts = useCallback(() => {
     api.get<{ alerts: PriceAlert[] }>("/alerts").then((r) => setAlerts(r.alerts)).catch(() => {});
@@ -104,9 +105,9 @@ export function Terminal({ symbols, quotes, ai }: { symbols: SymbolInfo[]; quote
   const liveCount = Object.values(quotes).filter((q) => q.live).length;
 
   const engineToggle = (
-    <div className="tf-pill engine-pill" title="Chart engine: Classic (lightweight-charts) or Nova (Rust/WebAssembly, with the full drawing tools)">
+    <div className="tf-pill engine-pill" title="Chart engine: Nova (Rust/WebAssembly — drawing tools, ICT overlays) or Classic (lightweight-charts)">
+      <button className={engine === "nova" ? "on" : ""} onClick={() => setEngine("nova")}>Nova</button>
       <button className={engine === "classic" ? "on" : ""} onClick={() => setEngine("classic")}>Classic</button>
-      <button className={engine === "nova" ? "on" : ""} onClick={() => setEngine("nova")}>Nova β</button>
     </div>
   );
   const panelProps = {

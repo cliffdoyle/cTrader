@@ -19,6 +19,7 @@ spec = ["dep:serde", "dep:serde_json"]
 wasm = ["spec"]
 
 [dependencies]
+nova-ict = { path = "../ict" }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 fontdue = "0.9"
 serde = { version = "1", features = ["derive"], optional = true }

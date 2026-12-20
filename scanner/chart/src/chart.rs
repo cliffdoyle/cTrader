@@ -12,6 +12,8 @@ use crate::time::{civil_from_days, ny_local, trading_clock, DAY, MONTHS, WEEKDAY
 
 #[path = "drawings.rs"]
 pub mod drawings;
+#[path = "ict.rs"]
+pub mod ict;
 use drawings::DrawState;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +40,26 @@ pub enum Overlay {
     Line { t0: i64, p0: f64, t1: i64, p1: f64, color: Rgba, width: f32, dash: bool },
     /// Arrow + text at a price: `below` = under the price pointing up.
     Marker { t: i64, p: f64, text: String, color: Rgba, below: bool },
+    /// Text centred on a time, just above (or below) a price — BOS / CHoCH tags.
+    Text { t: i64, p: f64, text: String, color: Rgba, above: bool },
+}
+
+impl nova_ict::Candle for Bar {
+    fn t(&self) -> i64 {
+        self.t
+    }
+    fn o(&self) -> f64 {
+        self.o
+    }
+    fn h(&self) -> f64 {
+        self.h
+    }
+    fn l(&self) -> f64 {
+        self.l
+    }
+    fn c(&self) -> f64 {
+        self.c
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,6 +114,12 @@ pub struct Chart {
     pub panes: Vec<Pane>,
     /// User drawings (trend lines, shapes, Fibs, positions…) with the selection and hover state.
     pub drawings: DrawState,
+    /// ICT overlays (FVG / IFVG, structure, liquidity, sessions) computed from the bars — see `ict.rs`.
+    ict: ict::Ict,
+    /// Higher-timeframe bars for the ICT overlays (timeframe seconds → bars).
+    htf: Vec<(i64, Vec<Bar>)>,
+    ict_ov: Vec<Overlay>,
+    ict_dirty: bool,
     pm: Pixmap,
     fonts: Fonts,
     lo: f64,
@@ -145,7 +173,8 @@ impl Chart {
             w, h, dpr, bars: Vec::new(), tf_secs: 300, symbol: String::new(), digits: 2, spacing: 8.0, right_offset: 5.0,
             theme: LIGHT, overlays: Vec::new(), show_last: true, fade_after: None, title: String::new(), style: Style::Candles,
             mode: ScaleMode::Normal, inverted: false, auto_scale: true, session_breaks: true, legend: true, hover: None,
-            lines: Vec::new(), panes: Vec::new(), drawings: DrawState::default(), pm, fonts: Fonts::new(), lo: 0.0, hi: 1.0, pct_base: 1.0, shown: Vec::new(),
+            lines: Vec::new(), panes: Vec::new(), drawings: DrawState::default(), ict: ict::Ict::default(), htf: Vec::new(),
+            ict_ov: Vec::new(), ict_dirty: false, pm, fonts: Fonts::new(), lo: 0.0, hi: 1.0, pct_base: 1.0, shown: Vec::new(),
             info: String::new(),
         }
     }
@@ -164,6 +193,27 @@ impl Chart {
     pub fn set_bars(&mut self, bars: Vec<Bar>, tf_secs: i64) {
         self.bars = bars;
         self.tf_secs = tf_secs.max(1);
+        self.ict_dirty = true;
+    }
+
+    /// ICT overlays to show (all off by default).
+    pub fn set_ict(&mut self, ict: ict::Ict) {
+        self.ict = ict;
+        self.ict_dirty = true;
+    }
+
+    /// Higher-timeframe bars used by the ICT overlays (1H / 4H / D FVGs, previous day / week, opens).
+    pub fn set_htf(&mut self, tf_secs: i64, bars: Vec<Bar>) {
+        self.htf.retain(|(tf, _)| *tf != tf_secs);
+        if !bars.is_empty() {
+            self.htf.push((tf_secs, bars));
+        }
+        self.ict_dirty = true;
+    }
+
+    pub fn clear_htf(&mut self) {
+        self.htf.clear();
+        self.ict_dirty = true;
     }
 
     pub fn px_width(&self) -> u32 {
@@ -407,9 +457,10 @@ impl Chart {
     pub fn update_last(&mut self, bar: Bar) {
         match self.bars.last_mut() {
             Some(last) if last.t == bar.t => *last = bar,
-            Some(last) if last.t > bar.t => {}
+            Some(last) if last.t > bar.t => return,
             _ => self.bars.push(bar),
         }
+        self.ict_dirty = true;
     }
 
     fn clamp_offset(&mut self) {
@@ -505,6 +556,10 @@ impl Chart {
         }
         self.fit_panes();
         self.shown = if self.style == Style::HeikinAshi { heikin_ashi(&self.bars) } else { Vec::new() };
+        if self.ict_dirty {
+            self.ict_dirty = false;
+            self.ict_ov = ict::build(self);
+        }
         self.autoscale();
         let (d, pw, ph, th_all) = (self.dpr, self.plot_w(), self.plot_h(), self.total_h());
         let px = |v: f32| (v * d).round();
@@ -962,11 +1017,12 @@ impl Chart {
     fn draw_overlays(&mut self, pass: Pass) {
         let front = pass == Pass::Front;
         let ovs = std::mem::take(&mut self.overlays);
+        let ict = std::mem::take(&mut self.ict_ov);
         let th = self.theme;
         let (d, pw, ph) = (self.dpr, self.plot_w(), self.plot_h());
         let cx = |x: f32| x.clamp(0.0, pw);
         let small = 10.5 * d;
-        for o in &ovs {
+        for o in ict.iter().chain(ovs.iter()) {
             match o {
                 Overlay::Band { t0, t1, fill, label } if pass == Pass::Back => {
                     let (x0, x1) = (cx(self.x_at_time(*t0)), cx(self.x_at_time(*t1)));
@@ -1055,10 +1111,22 @@ impl Chart {
                     let ty = if *below { y + g + s * 1.6 + 14.0 * d } else { y - g - s * 1.6 - 5.0 * d };
                     self.fonts.draw(&mut self.pm, text, x - tw / 2.0, ty, small, Weight::SemiBold, *color);
                 }
+                Overlay::Text { t, p, text, color, above } if front => {
+                    let above = *above != self.inverted;
+                    let (x, y) = (self.x_at_time(*t) * d, self.y_of(*p) * d);
+                    if x < 0.0 || x > pw * d || y < 0.0 || y > ph * d {
+                        continue;
+                    }
+                    let size = 10.0 * d;
+                    let tw = self.fonts.width(text, size, Weight::SemiBold);
+                    let ty = if above { y - 4.0 * d } else { y + self.fonts.ascent(size, Weight::SemiBold) + 3.0 * d };
+                    self.fonts.draw(&mut self.pm, text, x - tw / 2.0, ty, size, Weight::SemiBold, *color);
+                }
                 _ => {}
             }
         }
         self.overlays = ovs;
+        self.ict_ov = ict;
     }
 
     /// Crosshair readout for CSS (x, y) as JSON: the snapped x (and y with the magnet), the pane under the pointer and

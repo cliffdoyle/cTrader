@@ -229,3 +229,22 @@ pub unsafe extern "C" fn nc_y_of_price(c: *mut Chart, p: f64) -> f32 {
 pub unsafe extern "C" fn nc_magnet(c: *mut Chart, l: f64, y: f32) -> f64 {
     (*c).magnet_price(l, y)
 }
+
+/// ICT overlay switches as JSON (see `spec::IctJson`); returns 1 when it parsed.
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_ict(c: *mut Chart, ptr: *const u8, len: usize) -> u32 {
+    let s = std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap_or("");
+    spec::set_ict_json(&mut *c, s).is_ok() as u32
+}
+
+/// Higher-timeframe bars for the ICT overlays: `ptr` → `n` bars of 6 f64 (t, o, h, l, c, v); n = 0 removes them.
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_htf(c: *mut Chart, tf_secs: f64, ptr: *const f64, n: usize) {
+    let bars = if n == 0 {
+        Vec::new()
+    } else {
+        let raw = std::slice::from_raw_parts(ptr, n * 6);
+        raw.chunks_exact(6).map(|r| Bar { t: r[0] as i64, o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] }).collect()
+    };
+    (*c).set_htf(tf_secs as i64, bars);
+}

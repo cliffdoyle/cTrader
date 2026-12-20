@@ -5,6 +5,7 @@ edition = "2021"
 description = "Nova backtest engine: strategy simulation, statistics and Monte Carlo (JSON in, JSON out)"
 
 [dependencies]
+nova-ict = { path = "../ict" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

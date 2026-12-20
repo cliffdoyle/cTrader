@@ -45,6 +45,15 @@ type Exports = {
   nc_price_at(c: number, y: number): number;
   nc_y_of_price(c: number, p: number): number;
   nc_magnet(c: number, l: number, y: number): number;
+  nc_set_ict(c: number, p: number, len: number): number;
+  nc_set_htf(c: number, tf: number, p: number, n: number): void;
+};
+
+/** ICT overlay switches — see `scanner/chart/src/ict.rs`. */
+export type IctSettings = {
+  fvg?: boolean; fvgHtf?: number[]; ifvg?: boolean; filled?: boolean; fvgMax?: number; fvgMinAtr?: number;
+  swings?: boolean; swingN?: number; structure?: boolean;
+  pd?: boolean; pw?: boolean; sessions?: boolean; eq?: boolean; killzones?: boolean; opens?: boolean;
 };
 
 /** Chart styles, in the renderer's numbering. */
@@ -133,6 +142,21 @@ export class NovaChart {
   /** A live tick: updates the forming bar or starts a new one. */
   updateLast(b: Bar) {
     this.x.nc_update_last(this.c, b.time, b.open, b.high, b.low, b.close, b.volume || 0);
+  }
+
+  /** ICT overlays to compute and draw (FVG / IFVG, structure, liquidity, sessions). */
+  setIct(s: IctSettings): boolean {
+    return this.withStr(JSON.stringify(s), (p, len) => this.x.nc_set_ict(this.c, p, len) === 1);
+  }
+
+  /** Higher-timeframe bars for the ICT overlays (an empty list removes that timeframe). */
+  setHtf(tfSecs: number, bars: Bar[]) {
+    const n = bars.length, bytes = Math.max(8, n * 48);
+    const p = this.x.nc_alloc(bytes);
+    const f = new Float64Array(this.x.memory.buffer, p, n * 6);
+    bars.forEach((b, i) => f.set([b.time, b.open, b.high, b.low, b.close, b.volume || 0], i * 6));
+    this.x.nc_set_htf(this.c, tfSecs, p, n);
+    this.x.nc_dealloc(p, bytes);
   }
 
   setSymbol(symbol: string, digits: number) {
