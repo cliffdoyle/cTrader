@@ -10,6 +10,7 @@
 
 mod common;
 mod fib75;
+mod ifvg;
 mod m4h;
 mod pbtheory;
 mod stats;
@@ -39,6 +40,9 @@ struct Request {
     seed: u64,
     #[serde(default)]
     sweep: Option<Vec<Value>>,
+    /// news release times (unix s) for strategies with a news filter (ifvg)
+    #[serde(default)]
+    events: Vec<i64>,
 }
 fn default_strategy() -> String {
     "fib75".into()
@@ -69,7 +73,7 @@ fn parse<T: for<'de> Deserialize<'de> + Default>(v: &Value) -> Result<T, String>
 }
 
 /// Trades for one parameter set, plus the parameters with every default filled in (echoed in the result).
-fn run_all(strategy: &str, params: &Value, markets: &[Prepared]) -> Result<(Vec<Trade>, Value), String> {
+fn run_all(strategy: &str, params: &Value, markets: &[Prepared], events: &[i64]) -> Result<(Vec<Trade>, Value), String> {
     let mut trades: Vec<Trade> = Vec::new();
     let echo;
     match strategy {
@@ -93,6 +97,14 @@ fn run_all(strategy: &str, params: &Value, markets: &[Prepared]) -> Result<(Vec<
             for m in markets {
                 let g = |k: &str| m.series.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
                 trades.extend(m4h::run(g("d1"), g("h4"), g("m30"), &p, m.spread, m.cost, &m.symbol));
+            }
+            echo = serde_json::to_value(&p).unwrap();
+        }
+        "ifvg" => {
+            let p: ifvg::Params = parse(params)?;
+            for m in markets {
+                let g = |k: &str| m.series.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
+                trades.extend(ifvg::run(g("d1"), g("h4"), g("h1"), g("m5"), g("m1"), &p, m.spread, m.cost, &m.symbol, events));
             }
             echo = serde_json::to_value(&p).unwrap();
         }
@@ -154,13 +166,13 @@ fn main() {
 
     let sweep = req.sweep.as_ref().map(|sets| {
         sets.iter()
-            .map(|p| match run_all(&req.strategy, p, &markets) {
+            .map(|p| match run_all(&req.strategy, p, &markets, &req.events) {
                 Ok((t, echo)) => SweepRow { params: echo, stats: stats::stats(&t, req.risk_pct) },
                 Err(e) => fail(&e),
             })
             .collect::<Vec<_>>()
     });
-    let (trades, echo) = run_all(&req.strategy, &req.params, &markets).unwrap_or_else(|e| fail(&e));
+    let (trades, echo) = run_all(&req.strategy, &req.params, &markets, &req.events).unwrap_or_else(|e| fail(&e));
     let mut by_symbol = BTreeMap::new();
     for m in &markets {
         let ts: Vec<Trade> = trades.iter().filter(|t| t.symbol == m.symbol).cloned().collect();

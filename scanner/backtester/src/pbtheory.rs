@@ -21,12 +21,13 @@ pub struct Params {
     pub max_hold: usize,    // 5m candles
     pub swing_n: usize,
     pub invert: String,     // "all" | "last"
+    pub stop: String,       // "leg" = beyond the pull-back leg's extreme (engine/pbtheory.py) | "inversion" = beyond the 5m entry candle
 }
 impl Default for Params {
     fn default() -> Self {
         Params {
             zone_tfs: "h4".into(), target: "1R".into(), with_trend: true, min_disp: 0.0, min_gap_atr: 0.1, zone_life: 120,
-            window_h4: 48, window_h1: 24, leg_bars: 36, liq_min_rr: 1.0, max_hold: 2016, swing_n: 2, invert: "all".into(),
+            window_h4: 48, window_h1: 24, leg_bars: 36, liq_min_rr: 1.0, max_hold: 2016, swing_n: 2, invert: "all".into(), stop: "leg".into(),
         }
     }
 }
@@ -131,7 +132,7 @@ fn play(z: &Zone, htf: &[Bar], window_h: i64, s: &Side, p: &Params, spread: f64,
         return None;
     }
     let e = m5[j];
-    let (entry, stop) = (e.c, low - spread);
+    let (entry, stop) = (e.c, if p.stop == "inversion" { e.l } else { low } - spread);
     let risk = entry - stop;
     if risk <= 0.0 {
         return None;

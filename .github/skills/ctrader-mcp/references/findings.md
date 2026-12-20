@@ -11,6 +11,23 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-20: IFVG trigger option `trigger_tf: "auto"` (user: enter on the inversion of the HIGHEST-timeframe FVG of
+  5/4/3/2/1m formed as price reached the level, stop beyond the leg). Needs NAS100 1m history: Open API 2020→2026 =
+  2.45M candles, first download ≈ 45 min (it slowed the live scanner's cycles to ~15 min meanwhile); only the windows
+  + 3 h lead-in are sent to the engine (`near_ifvg_window`, ≈ 1.35M). Peak container memory 411 MiB → `mem_limit`
+  raised 384m → 640m on the droplet (deploy/docker-compose.yml). Result NAS100 2020→: 674 trades, +0.124 R, PF 1.15,
+  max DD 37.5 R, IS +0.131 / OOS +0.114 (vs 5m + leg stop +0.117, DD 47 R); rule check 0 violations (108 entries
+  mid-5m skipped by the 5m-candle checks).
+- 2026-12-20: **NAS100 IFVG Playbook** (user's docx "NAS100 Inverse FVG Playbook") built as strategy `ifvg`
+  (`backtester/src/ifvg.rs`, schema in `backtests.py`, news dates `ictscan/news.py` from ALFRED rid 10/50 — bls.gov
+  returns 403 to scripts). Independent rule check (`files/check_ifvg.py`) on 633 trades: 0 violations. NAS100
+  2020→2026, one change at a time vs the playbook (−0.082 R, PF 0.91, IS −0.147 / OOS +0.009): stop beyond the leg
+  +0.117 R (540 tr, IS +0.070 / OOS +0.187, max DD 47 R); min stop 2× 5m ATR +0.078 (IS −0.013 / OOS +0.196, DD 28 R);
+  min stop 1× −0.005; fixed 1.5R −0.129; NY only −0.029 (IS −0.152 / OOS +0.141); opposite-side sweep −0.026;
+  15m trigger −0.076 (182 tr); bias off −0.239; levels off −0.120; tap within window −0.132; TP on wick −0.084.
+- 2026-12-20: PB backtest got a `stop` setting (user: stop below the 5m inversion candle; default `inversion`, `leg` =
+  pull-back extreme = Python engine, parity unchanged). Inversion stops verified exact on 196 trades; ≈ 5× tighter but
+  worse on NAS100 + XAUUSD 2020→: 4H trend 1R −0.135 R vs +0.032, 2R −0.074 vs +0.019 (README PB section).
 - 2026-12-20: **PB Theory + 4H engulfing (m4h) ported to the Rust engine** (`backtester/src/common.rs`, `pbtheory.rs`,
   `m4h.rs`; multi-timeframe markets `tfs` with warm-up days per timeframe in `backtests.py` `STRATEGIES`). Parity with
   the Python engines exact (M4H locally on hist-m4h.db: 5 markets × E1–E5 + filters; PB on the droplet's M5: 3 markets ×

@@ -73,7 +73,11 @@ hour are merged.
   (`nova-bt`, JSON in → JSON out; `cargo test --release`, built into the image by the Dockerfile's first stage at
   `/app/bin/nova-bt`). Strategies (each is one Rust module; data, fills, stats and UI are shared):
   `fib75` (any timeframe; skill's strategy-fib75.md), `pbtheory` (H4/H1 zones + M5 entries, port of
-  `engine/pbtheory.py`) and `m4h` (D1/H4/M30, port of `engine/m4h.py`, one entry × one target per run). Multi-timeframe
+  `engine/pbtheory.py`), `m4h` (D1/H4/M30, port of `engine/m4h.py`, one entry × one target per run) and `ifvg` (the
+  user's NAS100 Inverse FVG Playbook: windows → daily bias → 1H/4H/D1 FVG tap → liquidity sweep → 5m inversion → 1H
+  liquidity target, then account rules — one position, max trades/day, stop after a win; news filter from
+  `ictscan/news.py`, sent to the engine as `events`; trigger 5m, 15m or "auto" = the highest of 5/4/3/2/1m with an FVG
+  in the leg, which also loads 1m candles — only the windows + 3 h lead-in, `near_ifvg_window`). Multi-timeframe
   strategies declare `tfs` (timeframe → warm-up days loaded before the start) in `STRATEGIES`; the form then shows a
   fixed timeframe label. The Rust ports match the Python engines trade for trade (same trades and R on 5 markets ×
   E1–E5 and on 3 markets × 12 PB variants, 2026-12-20). Output: stats, monthly P&L, equity, in/out-of-sample split,
@@ -148,7 +152,11 @@ Platform backtest (Rust `pbtheory`, 2026-12-20) on NAS100 + XAUUSD, M5 1 Jan 202
 2R with trend +0.019, 2R without the trend filter 1,773 tr +0.038 R (PF 1.06, max DD 47.5 R), 1R without +0.023,
 liquidity with trend 180 tr +0.009; inversion body ≥ 1 ATR makes 4H worse (−0.023). 1H zones negative (−0.010…−0.042).
 None reaches the pass bar (+0.15 R, PF 1.3); the 4H "edge" exists only after 2024 and a 47 R drawdown breaks any prop
-firm's limits.
+firm's limits. Stop placement (`stop`, 2026-12-20, user: stop below the 5m inversion candle): the platform default is now
+`inversion` (stop beyond the entry candle + spread, ≈ 5× tighter: NAS100 avg risk 38 vs 195 pts) and `leg` = the Python
+engine's pull-back stop. Same data/period, 4H with trend: 1R −0.135 R (leg +0.032), 2R −0.074 R (leg +0.019), liquidity
+−0.114 R (720 tr); 4H all 2R −0.081 R; 1H with trend 2R −0.114 R. Tighter stops get hit by 5m noise and costs weigh
+more per R.
 
 ## Order blocks tab (`/obs`)
 Tom Camp's order blocks (SMC lesson 3, video 0UyvuQ9HgBY) on the same 46 markets, H1 by default and H4: the last
