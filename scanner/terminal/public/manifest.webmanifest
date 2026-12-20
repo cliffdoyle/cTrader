@@ -1,0 +1,12 @@
+{
+  "name": "Nova Terminal",
+  "short_name": "Nova",
+  "start_url": "/app/",
+  "scope": "/app/",
+  "display": "standalone",
+  "background_color": "#f1f0ec",
+  "theme_color": "#f1f0ec",
+  "icons": [{ "src": "/app/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
+
+
