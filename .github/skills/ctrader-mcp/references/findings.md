@@ -18,6 +18,8 @@ Append new verified facts here (newest at the bottom of each section). Include t
   `COPY ict /ict` (path dependency `../ict`); the deploy tarball must include `ict`. Test-data gotcha: candles
   without wicks (high = max(open, close)) never make strict fractals — consecutive candles share the peak.
   Engine default switched with a new key `nova.engine.v2` (the old `nova.engine` was saved as "classic" for everyone).
+  Deployed (commit f76aca1, backup `/root/ictscan-code-backup-20261220-205818.tgz`; deploy tar now
+  `ictscan backtester chart ict Dockerfile .dockerignore requirements.txt`, remote `rm -rf … ict` before extracting).
 - 2026-12-20: **Nova chart phase 2 — drawing tools** (21 kinds, see README "Phase 2"). Rust renders + hit-tests
   (`chart/src/drawings.rs`, child module of `chart` via `#[path]` so it can use the renderer's private helpers), TS
   owns interaction (`novaDrawings.ts`) and UI (`NovaDrawUI.tsx`). Drawing times map like the classic layer: a bar's
