@@ -23,6 +23,15 @@ Append new verified facts here (newest at the bottom of each section). Include t
   after-the-fact filtering (tap ≤ 1.25 h, entry ≤ 1.2 ATR from zone) mostly reshuffled which outliers were caught.
   Local test `test_login_flow_and_analysis` fails on Windows (temp t.db locked at cleanup) even on HEAD 5cab6cd.
   Deployed (backup `/root/ictscan-code-backup-20261220-142636.tgz`); 103 tests.
+- 2026-12-20: **Unseen tests + zone rules.** Same rules (min stop 1.0 + 4H/D) on markets never used for tuning,
+  2020→2025: US30 −0.317R/368 trades (−117R, gross −0.24R — not a cost artefact), US500 −0.217R/350 (−76R). User's
+  screenshot (NAS100 long 29 Aug 2025) showed the "4H FVG" was a 1.8-pt bullish gap that price had already closed
+  through → new ifvg params `zone_min_atr` (HTF gap ≥ N × its TF's ATR14) and `zone_hold` (no 5m close beyond the
+  zone's far side between tap and entry). NAS100 with both (0.25): tune +0.253R/120 PF 1.36 · validate +1.118R/53,
+  positive without top 5 — but US30 −0.439R/172 and US500 −0.212R/152 → still does not generalise. Screenshots now
+  show the context entry candle as of the entry (built from 5m/1m) with later candles faded (`fade_after`, chart
+  `Chart.fade_after`) and zones labelled "4H bullish FVG · 1.8 pts". US30/US500 1m history now cached (~35 min each
+  to download). Backup `/root/ictscan-code-backup-20261220-162812.tgz`; commit 90b6072.
 - 2026-12-20: **Backtest screenshots** — IFVG trades carry `ev` evidence; `GET /api/v2/backtests/{id}/shot` renders
   2–3 panels with nova-shot (droplet: thumb 0.2 s, full 0.35–1.1 s with 1m data). ChartData built without the Open
   API client reads the scanner store, not chart.db → empty 1m panels in ad-hoc scripts; use the server API. The first

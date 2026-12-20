@@ -139,6 +139,9 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   Rules worth testing become engine params (`tap_max_h`, `zone_max_atr`, `min_vol_ratio`) — filtering trades after
   the fact is not the same as an engine rule (daily trade/loss limits change which trades happen). Always also check
   the average without the 5 best trades: the first NAS100 results were carried by a few untradeable tiny-stop runners.
+  Zone options `zone_min_atr` (minimum HTF FVG size × its ATR) and `zone_hold` (skip when a 5m candle closed through
+  the zone before the entry) help NAS100 but not US30/US500 — see findings.md (2026-12-20). In screenshots the context
+  panel's entry candle is drawn as it stood at the entry and later candles are faded ("after entry →").
 
 ## Symbols and grades
 Scans NAS100, US30, US500 (S&P 500 CFD), EURUSD, GBPUSD, AUDUSD, USDCAD, USDJPY, XAUUSD and GBPJPY (`SYMBOLS` in
