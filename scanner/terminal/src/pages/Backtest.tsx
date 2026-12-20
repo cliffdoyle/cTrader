@@ -164,74 +164,217 @@ function JobCard({ j, meta, onOpen, onDelete }: { j: BtJob; meta: BtMeta | null;
   );
 }
 
-/* ---------- SVG charts ---------- */
+/* ---------- SVG charts (drawn at their real pixel width, so text never scales) ---------- */
+function useWidth() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setW(Math.floor(e.contentRect.width)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, w] as const;
+}
+
+/** Round axis values (1 / 2 / 2.5 / 5 × 10ⁿ) covering [lo, hi]. */
+function niceTicks(lo: number, hi: number, n = 5) {
+  const raw = (hi - lo || Math.abs(hi) || 1) / n, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+  const out: number[] = [];
+  for (let v = Math.floor(lo / step) * step; v <= Math.ceil(hi / step) * step + step / 2; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+const axPct = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: 1 })}%`;
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Month-aligned time ticks (yearly when the range is long). */
+function timeTicks(t0: number, t1: number, max = 8) {
+  const d0 = new Date(t0 * 1000), months = (t1 - t0) / (30.44 * 86400);
+  const step = [1, 2, 3, 6, 12, 24, 36].find((s) => months / s <= max) ?? 60;
+  const out: { t: number; label: string }[] = [];
+  let y = d0.getUTCFullYear(), m = Math.ceil((d0.getUTCMonth() + (d0.getUTCDate() > 1 ? 1 : 0)) / step) * step;
+  for (;;) {
+    y += Math.floor(m / 12);
+    m %= 12;
+    const t = Date.UTC(y, m, 1) / 1000;
+    if (t > t1) break;
+    if (t >= t0) out.push({ t, label: step >= 12 ? String(y) : `${MON[m]} ’${String(y).slice(2)}` });
+    m += step;
+  }
+  return out;
+}
+
 function Equity({ r }: { r: BtResult }) {
-  const W = 1000, H = 260, P = 34;
+  const [ref, W] = useWidth();
+  const [hi, setHi] = useState<number | null>(null);
+  const gid = useMemo(() => `eq${Math.random().toString(36).slice(2, 8)}`, []);
   const pts = r.equity;
+  const H = 340, L = 62, R = 18, T = 30, B = 28, DDH = 72, GAP = 22;
+  const data = useMemo(() => {
+    let peak = 0;
+    return pts.map(([t, v]) => {
+      peak = Math.max(peak, v);
+      return { t, v, dd: v - peak };
+    });
+  }, [pts]);
   if (pts.length < 2) return <div className="empty small">Not enough trades for a curve.</div>;
   const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
-  const lo = Math.min(0, ...pts.map((p) => p[1])), hi = Math.max(0, ...pts.map((p) => p[1]));
-  const x = (t: number) => P + ((t - t0) / (t1 - t0 || 1)) * (W - 2 * P), y = (v: number) => H - P - ((v - lo) / (hi - lo || 1)) * (H - 2 * P);
-  const d = pts.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
-  const ticks = [lo, (lo + hi) / 2, hi];
+  const yt = niceTicks(Math.min(0, ...data.map((p) => p.v)), Math.max(0, ...data.map((p) => p.v)), 4);
+  const lo = yt[0], top = yt[yt.length - 1];
+  const ddt = niceTicks(Math.min(...data.map((p) => p.dd), -0.1), 0, 2);
+  const ddLo = ddt[0];
+  const mainB = H - B - DDH - GAP;
+  const x = (t: number) => L + ((t - t0) / (t1 - t0 || 1)) * (W - L - R);
+  const y = (v: number) => T + ((top - v) / (top - lo || 1)) * (mainB - T);
+  const yd = (v: number) => mainB + GAP + (v / (ddLo || -1)) * DDH;
+  const line = data.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join("");
+  const under = data.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${yd(p.dd).toFixed(1)}`).join("");
+  const xt = timeTicks(t0, t1);
+  const split = r.split_at && r.split_at > t0 && r.split_at < t1 ? x(r.split_at) : null;
+  const move = (e: React.MouseEvent<SVGSVGElement>) => {
+    const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
+    if (px < L || px > W - R) return setHi(null);
+    const t = t0 + ((px - L) / (W - L - R)) * (t1 - t0);
+    let a = 0, b = data.length - 1;
+    while (b - a > 1) {
+      const m = (a + b) >> 1;
+      if (data[m].t < t) a = m; else b = m;
+    }
+    setHi(Math.abs(data[a].t - t) < Math.abs(data[b].t - t) ? a : b);
+  };
+  const h = hi !== null ? data[hi] : null;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="svg-chart">
-      {ticks.map((v) => <g key={v}><line x1={P} x2={W - P} y1={y(v)} y2={y(v)} className="grid" /><text x={4} y={y(v) + 4} className="axis">{pct(v, 0)}</text></g>)}
-      <line x1={P} x2={W - P} y1={y(0)} y2={y(0)} className="zero" />
-      {r.split_at && r.split_at > t0 && r.split_at < t1 && (
-        <g><line x1={x(r.split_at)} x2={x(r.split_at)} y1={P / 2} y2={H - P} className="split" />
-          <text x={x(r.split_at) - 6} y={P / 2 + 10} className="axis" textAnchor="end">in sample</text>
-          <text x={x(r.split_at) + 6} y={P / 2 + 10} className="axis">out of sample</text></g>
+    <div ref={ref} className="chart-box" style={{ height: H }}>
+      {W > 0 && (
+        <svg width={W} height={H} className="svg-chart" onMouseMove={move} onMouseLeave={() => setHi(null)}>
+          <defs>
+            <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--gold)" stopOpacity="0.28" />
+              <stop offset="100%" stopColor="var(--gold)" stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+          {yt.map((v) => <g key={v}><line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className={v === 0 ? "zero" : "grid"} />
+            <text x={L - 10} y={y(v) + 4} className="axis" textAnchor="end">{axPct(v)}</text></g>)}
+          <path d={`${line}L${x(t1)},${y(0)}L${x(t0)},${y(0)}Z`} fill={`url(#${gid})`} />
+          <path d={line} className="line" />
+          <text x={L} y={mainB + GAP - 6} className="axis cap">Drawdown</text>
+          {ddt.map((v) => <g key={`d${v}`}><line x1={L} x2={W - R} y1={yd(v)} y2={yd(v)} className="grid" />
+            <text x={L - 10} y={yd(v) + 4} className="axis" textAnchor="end">{axPct(v)}</text></g>)}
+          <path d={`${under}L${x(t1)},${yd(0)}L${x(t0)},${yd(0)}Z`} className="dd-area" />
+          <path d={under} className="dd-line" />
+          {xt.map((k) => <g key={k.t}><line x1={x(k.t)} x2={x(k.t)} y1={H - B} y2={H - B + 4} className="zero" />
+            <text x={x(k.t)} y={H - 8} className="axis" textAnchor="middle">{k.label}</text></g>)}
+          {split !== null && (
+            <g>
+              <line x1={split} x2={split} y1={T - 10} y2={H - B} className="split" />
+              <text x={split - 8} y={T - 14} className="axis cap" textAnchor="end">← In sample</text>
+              <text x={split + 8} y={T - 14} className="axis cap info">Out of sample →</text>
+            </g>
+          )}
+          {h && (
+            <g className="hover">
+              <line x1={x(h.t)} x2={x(h.t)} y1={T} y2={H - B} />
+              <circle cx={x(h.t)} cy={y(h.v)} r={4} className="dot-eq" />
+              <circle cx={x(h.t)} cy={yd(h.dd)} r={3} className="dot-dd" />
+            </g>
+          )}
+        </svg>
       )}
-      <path d={`${d}L${x(t1)},${y(lo)}L${x(t0)},${y(lo)}Z`} className="area" />
-      <path d={d} className="line" />
-      <text x={P} y={H - 8} className="axis">{day(t0)}</text>
-      <text x={W - P} y={H - 8} className="axis" textAnchor="end">{day(t1)}</text>
-    </svg>
+      {h && (
+        <div className="chart-tip" style={{ left: Math.min(x(h.t) + 12, W - 170), top: T }}>
+          <em>{day(h.t)}</em>
+          <span>Equity <b className={tone(h.v)}>{axPct(+h.v.toFixed(1))}</b></span>
+          <span>Drawdown <b className={h.dd < 0 ? "down" : ""}>{axPct(+h.dd.toFixed(1))}</b></span>
+        </div>
+      )}
+    </div>
   );
 }
 
 function Fan({ r }: { r: BtResult }) {
+  const [ref, W] = useWidth();
+  const [hi, setHi] = useState<number | null>(null);
   const mc = r.monte_carlo!;
-  const W = 1000, H = 260, P = 34;
+  const H = 300, L = 62, R = 18, T = 14, B = 28;
   const f = mc.fan, n = f[f.length - 1].k;
-  const lo = Math.min(0, ...f.map((p) => Math.min(p.p5, p.actual))), hi = Math.max(...f.map((p) => Math.max(p.p95, p.actual)));
-  const x = (k: number) => P + (k / n) * (W - 2 * P), y = (v: number) => H - P - ((v - lo) / (hi - lo || 1)) * (H - 2 * P);
+  const yt = niceTicks(Math.min(0, ...f.map((p) => Math.min(p.p5, p.actual))), Math.max(0, ...f.map((p) => Math.max(p.p95, p.actual))), 4);
+  const lo = yt[0], top = yt[yt.length - 1];
+  const x = (k: number) => L + (k / n) * (W - L - R), y = (v: number) => T + ((top - v) / (top - lo || 1)) * (H - T - B);
   const band = (a: "p5" | "p25", b: "p95" | "p75") => `M${x(0)},${y(0)}` + f.map((p) => `L${x(p.k)},${y(p[b])}`).join("") +
     [...f].reverse().map((p) => `L${x(p.k)},${y(p[a])}`).join("") + `L${x(0)},${y(0)}Z`;
   const line = (k: "p50" | "actual") => `M${x(0)},${y(0)}` + f.map((p) => `L${x(p.k)},${y(p[k])}`).join("");
+  const xt = niceTicks(0, n, 5).filter((v) => v > 0 && v <= n);
+  const move = (e: React.MouseEvent<SVGSVGElement>) => {
+    const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
+    if (px < L || px > W - R) return setHi(null);
+    const k = ((px - L) / (W - L - R)) * n;
+    setHi(f.reduce((best, p, i) => (Math.abs(p.k - k) < Math.abs(f[best].k - k) ? i : best), 0));
+  };
+  const h = hi !== null ? f[hi] : null;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="svg-chart">
-      {[lo, (lo + hi) / 2, hi].map((v) => <g key={v}><line x1={P} x2={W - P} y1={y(v)} y2={y(v)} className="grid" /><text x={4} y={y(v) + 4} className="axis">{pct(v, 0)}</text></g>)}
-      <path d={band("p5", "p95")} className="band1" />
-      <path d={band("p25", "p75")} className="band2" />
-      <path d={line("p50")} className="median" />
-      <path d={line("actual")} className="actual" />
-      {[0.25, 0.5, 0.75, 1].map((q) => <text key={q} x={x(n * q)} y={H - 8} className="axis" textAnchor="middle">{Math.round(n * q)} trades</text>)}
-    </svg>
+    <div ref={ref} className="chart-box" style={{ height: H }}>
+      {W > 0 && (
+        <svg width={W} height={H} className="svg-chart" onMouseMove={move} onMouseLeave={() => setHi(null)}>
+          {yt.map((v) => <g key={v}><line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className={v === 0 ? "zero" : "grid"} />
+            <text x={L - 10} y={y(v) + 4} className="axis" textAnchor="end">{axPct(v)}</text></g>)}
+          <path d={band("p5", "p95")} className="band1" />
+          <path d={band("p25", "p75")} className="band2" />
+          <path d={line("p50")} className="median" />
+          <path d={line("actual")} className="actual" />
+          {xt.map((v) => <text key={v} x={x(v)} y={H - 8} className="axis" textAnchor={x(v) > W - R - 30 ? "end" : "middle"}>{v.toLocaleString("en-US")} trades</text>)}
+          {h && <g className="hover"><line x1={x(h.k)} x2={x(h.k)} y1={T} y2={H - B} /><circle cx={x(h.k)} cy={y(h.actual)} r={4} className="dot-act" /></g>}
+        </svg>
+      )}
+      {h && (
+        <div className="chart-tip" style={{ left: Math.min(x(h.k) + 12, W - 190), top: T + 6 }}>
+          <em>After {h.k.toLocaleString("en-US")} trades</em>
+          <span>Actual <b>{axPct(+h.actual.toFixed(1))}</b></span>
+          <span>Median <b>{axPct(+h.p50.toFixed(1))}</b></span>
+          <span>5th–95th <b>{axPct(+h.p5.toFixed(0))} … {axPct(+h.p95.toFixed(0))}</b></span>
+        </div>
+      )}
+    </div>
   );
 }
 
 function DDHist({ r }: { r: BtResult }) {
+  const [ref, W] = useWidth();
   const mc = r.monte_carlo!;
-  const W = 1000, H = 220, P = 30;
+  const H = 230, L = 20, R = 20, T = 12, B = 28;
   const bins = mc.dd_hist, max = Math.max(...bins.map((b) => b[1])), w = bins.length > 1 ? bins[1][0] - bins[0][0] : 1;
-  const top = bins[bins.length - 1][0] + w;
-  const x = (v: number) => P + (v / top) * (W - 2 * P), bw = (W - 2 * P) / bins.length;
-  const mark = (v: number, cls: string, label: string) => (
-    <g><line x1={x(v)} x2={x(v)} y1={10} y2={H - P} className={cls} /><text x={x(v) + 4} y={20} className={`axis ${cls}`}>{label}</text></g>
-  );
+  const marks = [
+    { v: mc.dd_actual_pct, cls: "m-actual", label: "Actual backtest" },
+    { v: mc.dd_pct[2], cls: "m-median", label: "Median simulation" },
+    { v: mc.dd_pct[4], cls: "m-p95", label: "95th percentile" },
+  ];
+  // axis spans the bars (and the markers), not 0 → max: a losing system's drawdowns all sit far from zero
+  const a = Math.min(bins[0][0], ...marks.map((m) => m.v)), b = Math.max(bins[bins.length - 1][0] + w, ...marks.map((m) => m.v));
+  const pad = (b - a) * 0.04, lo = Math.max(0, a - pad), top = b + pad;
+  const x = (v: number) => L + ((v - lo) / (top - lo || 1)) * (W - L - R);
+  const bh = (c: number) => (c / max) * (H - T - B);
+  const xt = niceTicks(lo, top, 6).filter((v) => v >= lo && v <= top);
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="svg-chart">
-      {bins.map(([v, c]) => <rect key={v} x={x(v) + 1} width={bw - 2} y={H - P - (c / max) * (H - 2 * P - 10)} height={(c / max) * (H - 2 * P - 10)} className="hbar" />)}
-      {mark(mc.dd_actual_pct, "m-actual", `actual ${mc.dd_actual_pct.toFixed(1)}%`)}
-      {mark(mc.dd_pct[2], "m-median", `median ${mc.dd_pct[2].toFixed(1)}%`)}
-      {mark(mc.dd_pct[4], "m-p95", `95th ${mc.dd_pct[4].toFixed(1)}%`)}
-      {[0.25, 0.5, 0.75].map((q) => <text key={q} x={x(top * q)} y={H - 8} className="axis" textAnchor="middle">{(top * q).toFixed(0)}%</text>)}
-    </svg>
+    <>
+      <div className="legend-row marks">{marks.map((m) => <span key={m.cls}><i className={`lg ${m.cls}`} />{m.label} <b>{m.v.toLocaleString("en-US", { maximumFractionDigits: 1 })}%</b></span>)}</div>
+      <div ref={ref} className="chart-box" style={{ height: H }}>
+        {W > 0 && (
+          <svg width={W} height={H} className="svg-chart">
+            <line x1={L} x2={W - R} y1={H - B} y2={H - B} className="zero" />
+            {bins.map(([v, c]) => c > 0 && (
+              <rect key={v} x={x(v) + 1} width={Math.max(1, x(v + w) - x(v) - 2)} y={H - B - bh(c)} height={bh(c)} rx={2} className="hbar">
+                <title>{`${v.toFixed(1)}–${(v + w).toFixed(1)}%: ${c.toLocaleString()} simulations`}</title>
+              </rect>
+            ))}
+            {marks.map((m) => <line key={m.cls} x1={x(m.v)} x2={x(m.v)} y1={T} y2={H - B} className={`mark ${m.cls}`} />)}
+            {xt.map((v) => <text key={v} x={x(v)} y={H - 8} className="axis" textAnchor="middle">{v.toLocaleString("en-US")}%</text>)}
+          </svg>
+        )}
+      </div>
+    </>
   );
 }
-
 function Calendar({ r }: { r: BtResult }) {
   const by = new Map(r.monthly.map((m) => [m.m, m]));
   const years = [...new Set(r.monthly.map((m) => m.m.slice(0, 4)))];
