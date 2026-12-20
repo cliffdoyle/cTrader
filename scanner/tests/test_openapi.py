@@ -313,6 +313,19 @@ class ReaderTests(unittest.TestCase):
         c._on_spot({"symbolId": 7, "bid": 10200000, "timestamp": t0 + 60_000})
         self.assertEqual(c.quote("NAS100")["m1"], {"time": t0 // 1000 + 60, "open": 102.0, "high": 102.0, "low": 102.0, "close": 102.0})
 
+    def test_watchers_hear_every_spot_of_their_market_until_stopped(self):
+        c = OpenAPIClient(creds=mock.Mock())
+        c.names = {7: "NAS100", 8: "US30"}
+        seen = []
+        stop = c.watch("NAS100", lambda: seen.append(c.quote("NAS100")["bid"]))
+        c.watch("NAS100", mock.Mock(side_effect=RuntimeError("closed loop")))  # a broken watcher must not stop others
+        c._on_spot({"symbolId": 7, "bid": 10000000, "timestamp": 1792692000000})
+        c._on_spot({"symbolId": 8, "bid": 4000000000, "timestamp": 1792692000000})
+        c._on_spot({"symbolId": 7, "bid": 10100000, "timestamp": 1792692001000})
+        stop()
+        c._on_spot({"symbolId": 7, "bid": 10200000, "timestamp": 1792692002000})
+        self.assertEqual(seen, [100.0, 101.0])
+
     def test_lost_connection_fails_waiting_requests_fast(self):
         c = self.client(lambda m: None)
         c.ws.inbox.put(ConnectionError("reset"))

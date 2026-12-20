@@ -187,6 +187,8 @@ class OpenAPIClient:
         self.quotes = {}          # symbol → {"bid", "ask", "t"} from live spot events
         self.live_bars = {}       # symbol → forming M5 bar built from spot bids
         self.live_m1 = {}         # symbol → forming M1 bar from every spot bid (the chart's exact live wicks)
+        self.watchers = {}        # symbol → callbacks run after each of its spot events (live quote streams)
+        self.watch_lock = threading.Lock()
         self.quote_lock = threading.Lock()
         self.spot_symbols = set()
         self.subscribed = set()
@@ -263,6 +265,16 @@ class OpenAPIClient:
         name = self.names.get(int(p.get("symbolId", 0)))
         if not name:
             return
+        self._apply_spot(name, p)
+        with self.watch_lock:
+            cbs = tuple(self.watchers.get(name, ()))
+        for cb in cbs:
+            try:
+                cb()
+            except Exception:  # noqa: BLE001 — a closed stream must never break the reader thread
+                pass
+
+    def _apply_spot(self, name, p):
         digits = digits_of(name)
         ts = p.get("timestamp")
         now = datetime.fromtimestamp(int(ts) / 1000, timezone.utc) if ts else datetime.now(timezone.utc)
@@ -282,6 +294,17 @@ class OpenAPIClient:
                     bars[name] = {"time": start, "open": q["bid"], "high": q["bid"], "low": q["bid"], "close": q["bid"]}
                 else:
                     bar["high"], bar["low"], bar["close"] = max(bar["high"], q["bid"]), min(bar["low"], q["bid"]), q["bid"]
+
+    def watch(self, symbol, callback):
+        """Calls `callback()` (from the reader thread — keep it tiny) after every spot event of `symbol`; returns the
+        function that stops it. The quote stream uses it to push each tick the moment it arrives."""
+        with self.watch_lock:
+            self.watchers.setdefault(symbol, set()).add(callback)
+
+        def stop():
+            with self.watch_lock:
+                self.watchers.get(symbol, set()).discard(callback)
+        return stop
 
     def live(self):
         """Copy of the latest quotes and forming M5 bars (empty when no spot data has arrived)."""

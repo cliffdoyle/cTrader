@@ -1,6 +1,7 @@
 import asyncio
 import json
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -270,9 +271,17 @@ class TerminalApiTests(unittest.TestCase):
         from ictscan.web import app as appmod
         ticks = iter(range(10**6))
 
-        class Client:  # a new spot quote every poll of the stream
+        class Client:  # pushes: every read of the quote is followed by the next tick
+            cb = None
+
+            def watch(self, sym, cb):
+                Client.cb = cb
+                return lambda: setattr(Client, "cb", None)
+
             def quote(self, sym):
                 k = next(ticks)
+                if Client.cb:
+                    threading.Timer(0.01, Client.cb).start()  # from another thread, like the Open API reader
                 return {"bid": 100.0 + k, "ask": 100.5 + k, "t": f"2026-12-20T21:00:{k % 60:02d}.{k:06d}+00:00",
                         "m1": {"time": 1797800400, "open": 100.0, "high": 100.0 + k, "low": 99.0, "close": 100.0 + k}}
 
@@ -302,7 +311,10 @@ class TerminalApiTests(unittest.TestCase):
                     if out["body"].count(b"data: ") >= 3:
                         enough.set()
 
+            t0 = time.monotonic()
             asyncio.run(asyncio.wait_for(app(scope, receive, send), 10))  # returns only if the disconnect ends the stream
+            self.assertLess(time.monotonic() - t0, 0.5)  # pushed on each tick (the fallback poll would need ≥ 3 s)
+            self.assertIsNone(Client.cb)  # unwatched when the stream ended
             self.assertEqual(out["status"], 200)
             self.assertTrue(out["headers"]["content-type"].startswith("text/event-stream"))
             events = [json.loads(x[6:]) for x in out["body"].decode().split("\n\n") if x.startswith("data: ")]

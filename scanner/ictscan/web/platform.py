@@ -217,28 +217,46 @@ def create_router(store, scanner, accounts: Accounts, charts):
 
     @r.get("/stream/{sym}")
     async def stream(sym: str, request: Request):
-        """Server-sent events: every new spot quote of one market (≤ 10 a second) with its forming M1 bar, whose
-        high / low come from every tick — the chart's live candle no longer depends on how often the browser polls."""
+        """Server-sent events: every spot quote of one market the moment it arrives (the Open API reader thread wakes
+        the stream) with its forming M1 bar, whose high / low come from every tick. Ticks that land while an event is
+        being sent are merged into the next one (the quote and the M1 bar always hold the latest state)."""
         need(request)
         if sym not in M4H_SYMBOLS:
             raise HTTPException(404, "unknown symbol")
         get = getattr(client, "quote", None)
+        watch = getattr(client, "watch", None)
 
         async def events():
-            yield "retry: 1000\n\n"
-            last, quiet, end = None, 0.0, time.monotonic() + 600  # the browser reconnects; a missed disconnect can't leak
-            while time.monotonic() < end and not await request.is_disconnected():
-                q = get(sym) if get else None
-                if q and q.get("t") and q["t"] != last:
-                    last, quiet = q["t"], 0.0
-                    age = (datetime.now(timezone.utc) - datetime.fromisoformat(q["t"])).total_seconds()
-                    yield "data: " + json.dumps({"bid": q.get("bid"), "ask": q.get("ask"), "t": q["t"], "live": age < 120,
-                                                 "m1": q.get("m1")}, separators=(",", ":")) + "\n\n"
-                elif quiet >= 15:
-                    quiet = 0.0
-                    yield ": ping\n\n"  # keeps proxies from closing a quiet stream (weekends, closed markets)
-                await asyncio.sleep(0.1)
-                quiet += 0.1
+            loop, tick = asyncio.get_running_loop(), asyncio.Event()
+
+            def wake():  # reader thread → event loop
+                try:
+                    loop.call_soon_threadsafe(tick.set)
+                except RuntimeError:  # loop already closed
+                    pass
+            unwatch = watch(sym, wake) if watch else None
+            wait = 1.0 if unwatch else 0.1  # without push support: poll
+            try:
+                yield "retry: 1000\n\n"
+                last, sent, end = None, time.monotonic(), time.monotonic() + 600  # the browser reconnects; a missed disconnect can't leak
+                while time.monotonic() < end and not await request.is_disconnected():
+                    tick.clear()
+                    q = get(sym) if get else None
+                    if q and q.get("t") and q["t"] != last:
+                        last, sent = q["t"], time.monotonic()
+                        age = (datetime.now(timezone.utc) - datetime.fromisoformat(q["t"])).total_seconds()
+                        yield "data: " + json.dumps({"bid": q.get("bid"), "ask": q.get("ask"), "t": q["t"], "live": age < 120,
+                                                     "m1": q.get("m1")}, separators=(",", ":")) + "\n\n"
+                    elif time.monotonic() - sent >= 15:
+                        sent = time.monotonic()
+                        yield ": ping\n\n"  # keeps proxies from closing a quiet stream (weekends, closed markets)
+                    try:
+                        await asyncio.wait_for(tick.wait(), wait)
+                    except asyncio.TimeoutError:
+                        pass
+            finally:
+                if unwatch:
+                    unwatch()
 
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})

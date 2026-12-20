@@ -20,6 +20,11 @@ Append new verified facts here (newest at the bottom of each section). Include t
   session history 15–25 ms (back pass of session/FVG fills ≈ 13 ms, ICT rebuild per tick ≈ 2.5 ms). Fix: `/stream/{sym}`
   SSE (every tick ≤ 10/s + forming M1 bar from every tick), tick-exact wicks in the forming candle, broker candles
   reconciled every 20 s via `/bars` `synced`. Caddy (`encode zstd gzip`) sits in front of scanner.zuristay.com.
+- 2026-12-21: **Tick latency per hop** (BTCUSD, Sunday evening): Open API `live.ctraderapi.com` = 143.47.254.136 (Oracle,
+  London); droplet is in Toronto → 104 ms RTT; broker tick timestamp → SSE event at the droplet: median 142 ms with the
+  first 100 ms poll loop; user (Nairobi) ↔ droplet 490 ms RTT vs Nairobi ↔ London 200 ms. FastAPI work per tick < 1 ms —
+  a Go/Rust server would not help; the distance (Toronto) is the cost. Stream now push-based (`OpenAPIClient.watch`); a
+  London droplet would put the chart about level with cTrader desktop (~100 ms).
 - 2026-12-21: **Session boxes on the Nova chart** = Rust port (`scanner/chart/src/sessions.rs`) of the Sessions group of
   `addons/tradingview/ICT Scanner Levels.pine` (Pine `Rec`/`sessBounds`/`tradingDay` incl. weekend → Monday, box /
   label / tick / sweep-line rules, Pine transparency t → alpha (100−t)·255/100, 470-box history cap). Replaced the

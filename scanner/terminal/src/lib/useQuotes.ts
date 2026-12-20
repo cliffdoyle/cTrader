@@ -36,7 +36,7 @@ export function useQuotes(enabled: boolean) {
 
 type Streamed = Pick<Quote, "bid" | "ask" | "t" | "live" | "m1"> & { sym: string };
 
-/** One market's quote pushed by the server as ticks arrive (≤ 10 a second, with the tick-exact forming 1-minute
+/** One market's quote pushed by the server the moment each tick arrives (with the tick-exact forming 1-minute
  * bar), merged over the polled quote. While the stream is down or the tab hidden the polled quote is used. */
 export function useLiveQuote(symbol: string, polled: Quote | undefined): Quote | undefined {
   const [live, setLive] = useState<Streamed | null>(null);

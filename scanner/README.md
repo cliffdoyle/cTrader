@@ -100,7 +100,8 @@ the app into `ictscan/web/terminal/`, which FastAPI serves at `/app/` (commit th
   API on demand and cached in `DATA_DIR/chart.db`; scrolling back loads older history; without the Open API the scanner's
   bars are resampled with broker-aligned buckets; the response carries `synced` = last Open API refresh, so candles closed
   before it are final), live quotes for all 46 markets (polled each second), `GET /stream/{sym}` — server-sent events
-  with every new spot quote of one market (≤ 10/s) and its forming 1-minute bar built from every tick (`OpenAPIClient.quote`;
+  with every spot quote of one market pushed the moment it arrives (`OpenAPIClient.watch` wakes the stream from the
+  reader thread) and its forming 1-minute bar built from every tick (`OpenAPIClient.quote`;
   streams end after 10 min and the browser reconnects), the analysis checklist + score (from the
   sweep / order-block / PB boards and live MMXM/PDS/PBT setups), per-user drawings and preferences, AI review.
 - **AI review** (`ai.py`): off until `ICTSCAN_AI_PROVIDER` (openai | anthropic | azure), `ICTSCAN_AI_KEY` and optionally
