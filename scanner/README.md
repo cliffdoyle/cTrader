@@ -141,15 +141,22 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   Alt+B brush. Selection bar: colours, settings, lock, clone, alert (horizontal lines), delete; right-click menu:
   settings, clone, copy, lock, hide, z-order (front / forward / backward / back), alert, delete — on the empty chart:
   paste, horizontal line / alert at the price, reset view, auto-fit, hide drawings, object tree, remove all. Settings
-  panel (double-click): colour (+ custom), width, solid / dashed / dotted, fill opacity, extend left/right, text and
-  size, Fib levels, exact prices per point, locked / hidden — live preview, OK = one undo step, Esc / Cancel restores.
+  dialog (double-click) in TradingView's layout: draggable, tabs Style / Text / Coordinates / Visibility, footer
+  Template ▾ (save as default — new drawings of that kind use it, `nova.tpl.<kind>` —, apply default, reset) ·
+  Cancel · Ok; colour palette and line-style pop-ups; live preview, Ok = one undo step, Esc / Cancel restores.
+  Fib retracement / extension Style tab as on TradingView: trend line (on/off, colour, style), levels line, extend
+  lines, reverse, the level grid (24 levels: TradingView's defaults + the ICT 0.25 / 0.705 / 0.75 / 0.79, each with
+  on/off, editable value and colour; + add level), use one colour, background (fills between levels, opacity),
+  labels left / center / right × top / middle / bottom, prices, levels as values or percents, font size; plus
+  volume profile and OTE band for the retracement. Stored as `fib` on the drawing (drawings without it keep the
+  classic one-colour look). Coordinates: price + New York date/time per point. Visibility: per timeframe (`tfs`).
   Object tree: z-order list with show/hide, lock, delete. Selected drawings tag their prices on the axis and shade
   their price/time span; horizontal lines always tag their price. PNG export draws them without handles.
   Split: Rust (`drawings.rs`) renders, hit-tests (`nc_hit`) and converts coordinates (`nc_logical_at`,
   `nc_time_of_logical`, `nc_price_at`, `nc_magnet` …); `terminal/src/components/chart/novaDrawings.ts` owns the state
   machine, undo and clipboard; `NovaDrawUI.tsx` the React parts. Drawings use the classic format (`Drawing` in
   `drawings.ts`, saved via `/api/v2/drawings/{sym}`) with optional style fields (`width`, `dash`, `fill`, `ext`,
-  `size`, `levels`, `hidden`, `locked`), so existing drawings show unchanged; Classic skips the kinds and hidden
+  `size`, `levels`, `fib`, `tfs`, `hidden`, `locked`), so existing drawings show unchanged; Classic skips the kinds and hidden
   drawings it cannot draw but keeps them when it saves. A timeframe switch keeps the drawings and their undo history.
   `nova-shot` panels accept `drawings` (+ `pip`/`unit`) too.
 - Browser: `npm run wasm` (in `terminal/`) builds `--target wasm32-unknown-unknown --features wasm` (plain C-ABI

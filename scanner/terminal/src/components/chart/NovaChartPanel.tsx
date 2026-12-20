@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { CalendarSearch, Camera, ClipboardCopy, Layers as LayersIcon, Loader2, Maximize2, Minimize2, Sparkles } from "lucide-react";
 import { api } from "../../api";
 import type { Bar, Highlight, PriceAlert, Quote, SymbolInfo, TF } from "../../types";
-import { TF_SEC, bucket, fmtPrice, nyOffset, nyZoneTag } from "../../lib/time";
+import { TF_SEC, bucket, fmtPrice, nyLocalToUnix, nyZoneTag } from "../../lib/time";
 import { ema } from "../../lib/indicators";
 import { PALETTE, useTheme, type Palette } from "../../lib/theme";
 import { NovaChart, STYLES, type ChartInfo, type Layers, type Overlay, type ScaleMode } from "../../chart/nova/novaChart";
 import type { Drawing } from "./drawings";
 import { DrawController, type NovaTool } from "./novaDrawings";
-import { ContextMenu, DrawingSettings, DrawToolbar, ObjectTree, SelectionBar, toolHint, type Ctx } from "./NovaDrawUI";
+import { ContextMenu, DrawToolbar, ObjectTree, SelectionBar, toolHint, type Ctx } from "./NovaDrawUI";
+import { DrawingSettings } from "./DrawingSettings";
 
 const TFS: TF[] = ["m1", "m5", "m15", "m30", "h1", "h4", "d1", "w1"];
 const TF_SHORT: Record<TF, string> = { m1: "1m", m5: "5m", m15: "15m", m30: "30m", h1: "1h", h4: "4h", d1: "1d", w1: "1w" };
@@ -63,16 +64,6 @@ function highlightOverlays(h: Highlight | null, p: Palette, t0: number, t1: numb
       return out;
     }
   }
-}
-
-/** New York wall clock "YYYY-MM-DDTHH:MM" → unix seconds. */
-function nyLocalToUnix(s: string): number | null {
-  const ms = Date.parse(`${s}:00Z`);
-  if (Number.isNaN(ms)) return null;
-  const local = ms / 1000;
-  let t = local - nyOffset(local);
-  t = local - nyOffset(t);
-  return t;
 }
 
 type Props = {
@@ -402,6 +393,7 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     ctl.hideAll = hideAll;
     ctl.sync();
   }, [hideAll, ctl]);
+  useEffect(() => ctl.setTf(tf), [tf, ctl]);
   useEffect(() => {
     ctl.stay = stay;
     localStorage.setItem("nova.stay", stay ? "1" : "0");
@@ -777,7 +769,7 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
         {overlay}
         {sel.length > 0 && !editId && <SelectionBar ctl={ctl} sel={sel} onEdit={setEditId} onAlert={onAlertAt} />}
         {tree && !editId && <ObjectTree ctl={ctl} items={items} sel={sel} digits={sym.digits} onClose={() => setTree(false)} onEdit={setEditId} />}
-        {editId && <DrawingSettings key={editId} ctl={ctl} id={editId} digits={sym.digits} left={dlgLeft} onClose={() => setEditId(null)} />}
+        {editId && <DrawingSettings key={editId} ctl={ctl} id={editId} digits={sym.digits} left={dlgLeft} tf={tf} onClose={() => setEditId(null)} />}
         {toolHint(tool) && <div className="draw-hint">{toolHint(tool)}</div>}
         {error && <div className="chart-msg">{error}</div>}
         {toast && <div className="chart-toast">{toast}</div>}

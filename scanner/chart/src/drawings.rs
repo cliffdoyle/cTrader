@@ -114,15 +114,86 @@ pub struct Drawing {
     pub size: f32,
     /// Fibonacci levels (empty = default).
     pub levels: Vec<f64>,
+    /// TradingView-style Fib settings; None = the classic look (one colour, OTE band, volume profile).
+    pub fib: Option<FibStyle>,
     pub hidden: bool,
     pub locked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FibLevel {
+    pub v: f64,
+    pub on: bool,
+    pub color: Rgba,
+}
+
+/// Where level labels sit: `Inside` = just inside the left end above the line (classic look); the others follow
+/// TradingView (left of the line start, centred, right of the line end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelH {
+    Inside,
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelV {
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// Settings of the Fib retracement / extension (TradingView's Style tab).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FibStyle {
+    pub levels: Vec<FibLevel>,
+    /// Every level in the drawing's colour.
+    pub one: bool,
+    pub trend: bool,
+    pub trend_color: Option<Rgba>,
+    pub trend_width: f32,
+    pub trend_dash: u8,
+    /// Level lines.
+    pub width: f32,
+    pub dash: u8,
+    pub reverse: bool,
+    /// Fill between consecutive levels in the upper level's colour.
+    pub bg: bool,
+    pub bg_alpha: f32,
+    pub label_h: LabelH,
+    pub label_v: LabelV,
+    pub prices: bool,
+    pub values: bool,
+    /// Level values as percents (61.8%).
+    pub percent: bool,
+    pub size: f32,
+    /// Volume profile inside the retracement (Nova).
+    pub profile: bool,
+    /// OTE band 0.618–0.79 (Nova), drawn when the background is off.
+    pub ote: bool,
 }
 
 impl Drawing {
     pub fn new(kind: Kind, pts: Vec<Pt>, color: Rgba) -> Self {
         Drawing {
             id: String::new(), kind, pts, color, text: String::new(), width: 1.5, dash: 0, fill: None, ext: None, size: 0.0,
-            levels: Vec::new(), hidden: false, locked: false,
+            levels: Vec::new(), fib: None, hidden: false, locked: false,
+        }
+    }
+
+    /// The Fib settings in force: the saved ones, or the classic look of drawings saved before them.
+    pub fn fib_style(&self) -> FibStyle {
+        if let Some(s) = &self.fib {
+            return s.clone();
+        }
+        let fib = self.kind == Kind::Fib;
+        FibStyle {
+            levels: self.levels().into_iter().map(|v| FibLevel { v, on: true, color: self.color }).collect(),
+            one: true, trend: true, trend_color: Some(alpha(self.color, 0.5)), trend_width: 1.0, trend_dash: 1,
+            width: (self.width - 0.5).max(1.0), dash: self.dash, reverse: false, bg: false, bg_alpha: 0.15,
+            label_h: LabelH::Inside, label_v: LabelV::Top, prices: true, values: true, percent: false, size: 10.5,
+            profile: fib, ote: fib,
         }
     }
 
@@ -477,18 +548,40 @@ impl Chart {
         }
     }
 
-    /// Fib tools: left / right x of the level lines and the levels' CSS y.
-    fn fib_geom(&self, d: &Drawing, pts: &[(f32, f32)]) -> (f32, f32, Vec<f32>) {
-        let lv = d.levels();
+    /// Fib tools: (value, price, colour) of every enabled level.
+    fn fib_lines(&self, d: &Drawing, st: &FibStyle) -> Vec<(f64, f64, Rgba)> {
+        let (a, b) = if st.reverse { (d.pts[1], d.pts[0]) } else { (d.pts[0], d.pts[1]) };
+        st.levels
+            .iter()
+            .filter(|l| l.on && l.v.is_finite())
+            .map(|l| {
+                let p = if d.kind == Kind::Fibext {
+                    let leg = d.pts[1].p - d.pts[0].p;
+                    d.pts[2].p + if st.reverse { -leg } else { leg } * l.v
+                } else {
+                    b.p + (a.p - b.p) * l.v
+                };
+                (l.v, p, if st.one { d.color } else { l.color })
+            })
+            .collect()
+    }
+
+    /// Fib tools: the drawing's own x span (retracement: its two points; extension: from C, one leg wide).
+    fn fib_span(&self, d: &Drawing, pts: &[(f32, f32)]) -> (f32, f32) {
         if d.kind == Kind::Fibext {
-            let (a, b, c) = (d.pts[0], d.pts[1], d.pts[2]);
-            let xl = pts[2].0;
-            let xr = xl + (pts[1].0 - pts[0].0).abs().max(40.0);
-            (xl, xr, lv.iter().map(|v| self.y_of(c.p + (b.p - a.p) * v)).collect())
+            (pts[2].0, pts[2].0 + (pts[1].0 - pts[0].0).abs().max(40.0))
         } else {
-            let (a, b) = (d.pts[0], d.pts[1]);
-            (pts[0].0.min(pts[1].0), pts[0].0.max(pts[1].0), lv.iter().map(|v| self.y_of(b.p + (a.p - b.p) * v)).collect())
+            (pts[0].0.min(pts[1].0), pts[0].0.max(pts[1].0))
         }
+    }
+
+    /// Fib tools: left / right x of the level lines (with "extend lines") and the levels' CSS y.
+    fn fib_geom(&self, d: &Drawing, pts: &[(f32, f32)]) -> (f32, f32, Vec<f32>) {
+        let st = d.fib_style();
+        let (x0, x1) = self.fib_span(d, pts);
+        let (l, r) = d.ext_flags();
+        let ys = self.fib_lines(d, &st).iter().map(|x| self.y_of(x.1)).collect();
+        (if l { 0.0 } else { x0 }, if r { self.plot_w() } else { x1 }, ys)
     }
 
     // ---- primitives (CSS px in, device px out) ----
@@ -789,36 +882,65 @@ impl Chart {
     }
 
     fn draw_fib(&mut self, d: &Drawing, pts: &[(f32, f32)], w: f32) {
-        let col = d.color;
-        let levels = d.levels();
-        let (xl, xr, ys) = self.fib_geom(d, pts);
-        let price = |v: f64| {
-            if d.kind == Kind::Fibext {
-                d.pts[2].p + (d.pts[1].p - d.pts[0].p) * v
-            } else {
-                d.pts[1].p + (d.pts[0].p - d.pts[1].p) * v
+        let st = d.fib_style();
+        let classic = d.fib.is_none();
+        let bump = (w - d.width.max(0.5)).max(0.0); // hover / selection
+        let (x0, x1) = self.fib_span(d, pts);
+        let (xl, xr, _) = self.fib_geom(d, pts);
+        let lines = self.fib_lines(d, &st);
+        if d.kind == Kind::Fib && st.profile {
+            self.draw_profile(d, x0, x1);
+        }
+        if st.bg {
+            let mut s = lines.clone();
+            s.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for p in s.windows(2) {
+                let (y1, y2) = (self.y_of(p[0].1), self.y_of(p[1].1));
+                self.box_fill((xl, y1), (xr, y2), alpha(p[1].2, st.bg_alpha));
             }
-        };
-        if d.kind == Kind::Fib {
-            self.draw_profile(d, xl, xr);
+        } else if d.kind == Kind::Fib && st.ote {
             // OTE band (0.618–0.79) — where the 0.705 / 0.75 entries sit
-            let has = |v: f64| levels.iter().any(|x| (x - v).abs() < 1e-9);
-            if has(0.618) && has(0.79) {
-                let (y1, y2) = (self.y_of(price(0.618)), self.y_of(price(0.79)));
-                self.box_fill((xl, y1), (xr, y2), alpha(col, 0.12));
+            let at = |v: f64| lines.iter().find(|x| (x.0 - v).abs() < 1e-9).map(|x| x.1);
+            if let (Some(a), Some(b)) = (at(0.618), at(0.79)) {
+                let (y1, y2) = (self.y_of(a), self.y_of(b));
+                self.box_fill((xl, y1), (xr, y2), alpha(d.color, 0.12));
             }
         }
         // the leg(s) the levels are measured on
-        self.stroke_css(pts, alpha(col, 0.5), 1.0, 1, false, false);
+        if st.trend {
+            self.stroke_css(pts, st.trend_color.unwrap_or(d.color), st.trend_width, st.trend_dash, false, false);
+        }
         let dd = self.dpr;
-        let small = 10.5 * dd;
-        for (v, y) in levels.iter().zip(ys) {
-            let key = (*v - 0.75).abs() < 1e-9 && d.kind == Kind::Fib;
-            let strong = key || v.abs() < 1e-9 || (v - 1.0).abs() < 1e-9;
-            let c = if strong { col } else { alpha(col, 0.7) };
-            self.stroke_css(&[(xl, y), (xr, y)], c, if key { w + 0.2 } else { (w - 0.5).max(1.0) }, d.dash, false, false);
-            let s = format!("{v} ({})", fmt_price(price(*v), self.digits));
-            self.fonts.draw(&mut self.pm, &s, (xl + 3.0) * dd, (y - 3.0) * dd, small, Weight::Regular, c);
+        let size = st.size.clamp(8.0, 28.0) * dd;
+        let asc = self.fonts.ascent(size, Weight::Regular) / dd;
+        for (v, p, c) in &lines {
+            let y = self.y_of(*p);
+            // classic look: 0.75 drawn heavier, the in-between levels a little lighter
+            let key = classic && d.kind == Kind::Fib && (v - 0.75).abs() < 1e-9;
+            let strong = !classic || key || v.abs() < 1e-9 || (v - 1.0).abs() < 1e-9;
+            let c = if strong { *c } else { alpha(*c, 0.7) };
+            self.stroke_css(&[(xl, y), (xr, y)], c, st.width + bump + if key { 0.7 } else { 0.0 }, st.dash, false, false);
+            let lv = if st.percent { format!("{}%", (v * 1000.0).round() / 10.0) } else { format!("{v}") };
+            let pr = fmt_price(*p, self.digits);
+            let s = match (st.values, st.prices) {
+                (true, true) => format!("{lv} ({pr})"),
+                (true, false) => lv,
+                (false, true) => pr,
+                (false, false) => continue,
+            };
+            let tw = self.fonts.width(&s, size, Weight::Regular) / dd;
+            let tx = match st.label_h {
+                LabelH::Inside => xl + 3.0,
+                LabelH::Left => xl - 4.0 - tw,
+                LabelH::Center => (xl + xr - tw) / 2.0,
+                LabelH::Right => xr + 4.0,
+            };
+            let ty = match st.label_v {
+                LabelV::Top => y - 3.0,
+                LabelV::Middle => y + asc * 0.36,
+                LabelV::Bottom => y + asc + 2.0,
+            };
+            self.fonts.draw(&mut self.pm, &s, tx * dd, ty * dd, size, Weight::Regular, c);
         }
     }
 
@@ -1109,6 +1231,40 @@ mod tests {
         // a channel being placed (two points) shows its first leg
         c.drawings.items = vec![dr(Kind::Channel, &[(c.bars[300].t as f64, p), (c.bars[340].t as f64, p + 20.0)])];
         assert_ne!(c.render(), &base[..]);
+    }
+
+    #[test]
+    fn fib_settings_pick_levels_colours_direction_and_extension() {
+        let mut c = chart();
+        let (t1, t2) = (c.bars[300].t as f64, c.bars[340].t as f64);
+        let mut d = dr(Kind::Fib, &[(t1, 100.0), (t2, 200.0)]);
+        // classic look: default levels in the drawing's colour, 0 at the second point
+        let st = d.fib_style();
+        assert_eq!((st.levels.len(), st.one, st.label_h, st.profile), (FIB_LEVELS.len(), true, LabelH::Inside, true));
+        let red = rgb(0xf2, 0x36, 0x45);
+        let mut tv = FibStyle { levels: vec![
+            FibLevel { v: 0.0, on: true, color: red },
+            FibLevel { v: 0.5, on: false, color: red },
+            FibLevel { v: 0.618, on: true, color: rgb(0x08, 0x99, 0x81) },
+        ], one: false, label_h: LabelH::Right, ..st };
+        d.fib = Some(tv.clone());
+        let lines = c.fib_lines(&d, &tv);
+        assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), vec![0.0, 0.618]); // the disabled 0.5 is skipped
+        assert!((lines[0].1 - 200.0).abs() < 1e-9 && (lines[1].1 - 138.2).abs() < 1e-9);
+        assert_eq!(lines[0].2, red); // per-level colour once "use one colour" is off
+        tv.reverse = true;
+        assert_eq!(c.fib_lines(&d, &tv)[0].1, 100.0);
+        // extend right: the level lines (and the hit area) reach the price axis
+        let pts: Vec<(f32, f32)> = d.pts.iter().map(|&p| c.xy(p)).collect();
+        d.ext = Some(2);
+        let (_, xr, ys) = c.fib_geom(&d, &pts);
+        assert_eq!((xr, ys.len()), (c.plot_w(), 2));
+        assert!(c.on_body(&d, c.plot_w() - 5.0, ys[0], 6.0));
+        // background + per-level colours render differently from the classic look
+        c.drawings.items = vec![dr(Kind::Fib, &[(t1, c.bars[300].l), (t2, c.bars[340].h)])];
+        let classic = c.render().to_vec();
+        c.drawings.items[0].fib = Some(FibStyle { bg: true, one: false, ..c.drawings.items[0].fib_style() });
+        assert_ne!(c.render(), &classic[..]);
     }
 
     #[test]

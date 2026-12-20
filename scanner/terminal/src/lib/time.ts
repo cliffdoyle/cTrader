@@ -19,6 +19,19 @@ export function nyOffset(t: number): number {
   return Math.round((asUtc - Math.floor(t) * 1000) / 1000);
 }
 
+/** New York wall clock "YYYY-MM-DDTHH:MM" (a datetime-local value) → unix seconds. */
+export function nyLocalToUnix(s: string): number | null {
+  const ms = Date.parse(`${s}:00Z`);
+  if (Number.isNaN(ms)) return null;
+  const local = ms / 1000;
+  let t = local - nyOffset(local);
+  t = local - nyOffset(t);
+  return t;
+}
+
+/** Unix seconds → New York wall clock "YYYY-MM-DDTHH:MM". */
+export const unixToNyLocal = (t: number) => new Date((t + nyOffset(t)) * 1000).toISOString().slice(0, 16);
+
 // DST switches happen on whole UTC hours, so the offset can be cached per hour.
 const offCache = new Map<number, number>();
 function nyOff(t: number): number {

@@ -5,8 +5,8 @@ import {
   ArrowDownToLine, ArrowUpToLine, BellPlus, ChevronDown, ChevronUp, ClipboardPaste, Copy, Eye, EyeOff, ListTree, Lock, Maximize,
   MoveVertical, Pin, Redo2, RotateCcw, Settings2, Trash2, Undo2, Unlock, X,
 } from "lucide-react";
-import { fmtPrice, nyFull } from "../../lib/time";
-import { COLORS, FIB_LEVELS, type Drawing, type Kind } from "./drawings";
+import { fmtPrice } from "../../lib/time";
+import { COLORS, type Drawing, type Kind } from "./drawings";
 import { KIND_LABEL, type DrawController, type NovaTool } from "./novaDrawings";
 import { ToolIcon } from "./ToolIcon";
 
@@ -28,11 +28,6 @@ export function toolHint(t: NovaTool): string | null {
     : ["hline", "hray", "vline", "text"].includes(t) ? "click to place" : "click two points, or press and drag";
   return `${KIND_LABEL[t]}: ${how} · Esc to cancel`;
 }
-const FIB_EXT_LEVELS = [0, 0.618, 1, 1.272, 1.618, 2, 2.618];
-const LINE_KINDS: Kind[] = ["trend", "ray", "extended", "arrow", "hline", "hray", "vline", "rect", "ellipse", "channel", "fib", "fibext", "callout", "path", "brush"];
-const FILL_KINDS: Kind[] = ["rect", "ellipse", "channel", "prange", "drange", "measure", "text", "callout"];
-const FILL_DEFAULT: Partial<Record<Kind, number>> = { rect: 0.14, ellipse: 0.14, channel: 0.1, prange: 0.14, drange: 0.14, measure: 0.14, callout: 0.92 };
-const EXT_DEFAULT: Partial<Record<Kind, number>> = { trend: 0, ray: 2, extended: 3 };
 const stop = (f: () => void) => (e: React.MouseEvent) => {
   e.stopPropagation();
   f();
@@ -212,148 +207,6 @@ export function ContextMenu({ ctx, ctl, sel, digits, hideAll, onClose, onEdit, o
         )}
       </div>
     </>
-  );
-}
-
-const clone = (d: Drawing): Drawing => JSON.parse(JSON.stringify(d));
-const pointNames = (k: Kind, n: number): string[] =>
-  k === "long" || k === "short" ? ["Entry", "Stop", "Target"]
-    : k === "channel" ? ["Start", "End", "Parallel"]
-    : k === "fibext" ? ["A", "B", "C"]
-    : k === "callout" ? ["Anchor", "Label"]
-    : n === 1 ? ["Price"] : Array.from({ length: n }, (_, i) => (n === 2 ? ["Start", "End"][i] : `Point ${i + 1}`));
-
-/** Settings of one drawing: edits show live; OK records one undo step, Cancel puts it back. */
-export function DrawingSettings({ ctl, id, digits, left, onClose }: { ctl: DrawController; id: string; digits: number; left?: boolean; onClose: () => void }) {
-  const [orig] = useState(() => {
-    const d = ctl.byId(id);
-    return d ? clone(d) : null;
-  });
-  const [d, setD] = useState<Drawing | null>(orig);
-  const [levels, setLevels] = useState(() => (orig?.levels ?? (orig?.kind === "fibext" ? FIB_EXT_LEVELS : FIB_LEVELS)).join(", "));
-  if (!d || !orig) return null;
-  const set = (p: Partial<Drawing>) => {
-    ctl.patch(id, p);
-    const cur = ctl.byId(id);
-    if (cur) setD(clone(cur));
-  };
-  const ok = () => {
-    ctl.commit();
-    onClose();
-  };
-  const cancel = () => {
-    ctl.replace(orig);
-    ctl.commit(); // no-op unless something was saved while the panel was open (e.g. a drag) — keeps screen, save and undo in step
-    onClose();
-  };
-  const k = d.kind;
-  const ext = d.ext ?? EXT_DEFAULT[k] ?? 0;
-  const fill = d.fill ?? FILL_DEFAULT[k] ?? 0;
-  const step = 1 / 10 ** digits;
-  const names = pointNames(k, d.pts.length);
-  const applyLevels = () => {
-    const v = levels.split(/[,\s]+/).map(Number).filter((x) => Number.isFinite(x));
-    set({ levels: v.length ? [...new Set(v)].sort((a, b) => a - b) : undefined });
-  };
-  return (
-    <div className={`draw-dlg ${left ? "left" : ""}`} onPointerDown={(e) => e.stopPropagation()}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") cancel();
-        else if (e.key === "Enter" && (e.target as HTMLElement).tagName !== "TEXTAREA") ok();
-        e.stopPropagation();
-      }}>
-      <header><ToolIcon tool={k} size={16} /><span>{KIND_LABEL[k]}</span><div className="grow" /><button className="sel-del plain" onClick={cancel} title="Cancel (Esc)"><X size={15} /></button></header>
-
-      <div className="dlg-sec">
-        <span className="lbl">Colour</span>
-        <div className="row">
-          {COLORS.map((c) => <button key={c} className={`swatch ${d.color === c ? "on" : ""}`} style={{ background: c }} onClick={() => set({ color: c })} />)}
-          <input type="color" title="Custom colour" value={d.color.slice(0, 7)} onChange={(e) => set({ color: e.target.value })} />
-        </div>
-      </div>
-
-      {LINE_KINDS.includes(k) && (
-        <div className="dlg-sec">
-          <span className="lbl">Line</span>
-          <div className="row">
-            {[1, 1.5, 2, 3, 4].map((w) => (
-              <button key={w} className={`chip-btn ${(d.width ?? (k === "brush" ? 2 : 1.5)) === w ? "on" : ""}`} onClick={() => set({ width: w })}>{w}px</button>
-            ))}
-          </div>
-          {k !== "brush" && (
-            <div className="row">
-              {(["Solid", "Dashed", "Dotted"] as const).map((s, i) => (
-                <button key={s} className={`chip-btn ${(d.dash ?? 0) === i ? "on" : ""}`} onClick={() => set({ dash: i ? (i as 1 | 2) : undefined })}>{s}</button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {FILL_KINDS.includes(k) && (
-        <div className="dlg-sec">
-          <span className="lbl">{k === "text" ? "Background" : "Fill"} · {Math.round(fill * 100)}%</span>
-          <input type="range" min={0} max={100} value={Math.round(fill * 100)} onChange={(e) => set({ fill: +e.target.value / 100 })} />
-        </div>
-      )}
-
-      {(k === "trend" || k === "ray" || k === "extended" || k === "channel") && (
-        <div className="dlg-sec">
-          <span className="lbl">Extend</span>
-          <div className="row">
-            <label className="check"><input type="checkbox" checked={!!(ext & 1)} onChange={() => set({ ext: ext ^ 1 })} /> Left</label>
-            <label className="check"><input type="checkbox" checked={!!(ext & 2)} onChange={() => set({ ext: ext ^ 2 })} /> Right</label>
-          </div>
-        </div>
-      )}
-
-      {(k === "text" || k === "callout") && (
-        <div className="dlg-sec">
-          <span className="lbl">Text</span>
-          <textarea rows={3} autoFocus value={d.text ?? ""} onChange={(e) => set({ text: e.target.value })}
-            onFocus={(e) => e.target.select()} />
-          <div className="row">
-            {[11, 13, 16, 20, 28].map((s) => (
-              <button key={s} className={`chip-btn ${(d.size || (k === "callout" ? 12.5 : 13)) === s ? "on" : ""}`} onClick={() => set({ size: s })}>{s}</button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {(k === "fib" || k === "fibext") && (
-        <div className="dlg-sec">
-          <span className="lbl">Levels</span>
-          <input value={levels} onChange={(e) => setLevels(e.target.value)} onBlur={applyLevels} onKeyDown={(e) => e.key === "Enter" && applyLevels()} />
-        </div>
-      )}
-
-      {k !== "brush" && (
-        <div className="dlg-sec">
-          <span className="lbl">Coordinates</span>
-          {d.pts.map((pt, i) => (
-            <div key={i} className="coord-row">
-              <span>{names[i] ?? `Point ${i + 1}`}</span>
-              <input type="number" step={step} defaultValue={pt.p} key={`${i}-${pt.p}`}
-                onBlur={(e) => {
-                  const v = parseFloat(e.target.value);
-                  if (!Number.isFinite(v) || v === pt.p) return;
-                  set({ pts: d.pts.map((q, j) => (j === i ? { ...q, p: v } : { ...q })) });
-                }} />
-              {k !== "hline" && <small>{nyFull(pt.t)} NY</small>}
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div className="row">
-        <label className="check"><input type="checkbox" checked={!!d.locked} onChange={() => set({ locked: d.locked ? undefined : true })} /> Locked</label>
-        <label className="check"><input type="checkbox" checked={!!d.hidden} onChange={() => set({ hidden: d.hidden ? undefined : true })} /> Hidden</label>
-      </div>
-      <footer>
-        <button className="ghost-btn" onClick={cancel}>Cancel</button>
-        <button className="ghost-btn ink" onClick={ok}>OK</button>
-      </footer>
-    </div>
   );
 }
 

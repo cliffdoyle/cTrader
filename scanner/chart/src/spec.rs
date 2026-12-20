@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use crate::chart::drawings::{DrawState, Drawing, Kind, Pt};
+use crate::chart::drawings::{DrawState, Drawing, FibLevel, FibStyle, Kind, LabelH, LabelV, Pt};
 use crate::chart::{Chart, Overlay};
 use crate::series::{Pane, PaneKind, Series};
 use crate::theme::{rgb, Rgba};
@@ -127,10 +127,98 @@ pub struct DrawJson {
     pub ext: Option<u8>,
     pub size: Option<f32>,
     pub levels: Option<Vec<f64>>,
+    pub fib: Option<FibJson>,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
     pub locked: bool,
+}
+
+/// TradingView-style Fib settings (`FibStyle` in `components/chart/drawings.ts`).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FibJson {
+    #[serde(default)]
+    pub levels: Vec<FibLevelJson>,
+    #[serde(default = "yes")]
+    pub one: bool,
+    pub trend: Option<FibTrendJson>,
+    pub width: Option<f32>,
+    pub dash: Option<u8>,
+    #[serde(default)]
+    pub reverse: bool,
+    #[serde(default)]
+    pub bg: bool,
+    pub bg_alpha: Option<f32>,
+    pub label_h: Option<String>,
+    pub label_v: Option<String>,
+    #[serde(default = "yes")]
+    pub prices: bool,
+    #[serde(default = "yes")]
+    pub values: bool,
+    #[serde(default)]
+    pub percent: bool,
+    pub size: Option<f32>,
+    #[serde(default = "yes")]
+    pub profile: bool,
+    #[serde(default = "yes")]
+    pub ote: bool,
+}
+
+#[derive(Deserialize)]
+pub struct FibLevelJson {
+    pub v: f64,
+    #[serde(default = "yes")]
+    pub on: bool,
+    pub color: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct FibTrendJson {
+    #[serde(default = "yes")]
+    pub on: bool,
+    pub color: Option<String>,
+    pub width: Option<f32>,
+    pub dash: Option<u8>,
+}
+
+fn fib_style(j: FibJson, base: Rgba) -> FibStyle {
+    let trend = j.trend.unwrap_or(FibTrendJson { on: true, color: None, width: None, dash: None });
+    FibStyle {
+        levels: j
+            .levels
+            .into_iter()
+            .filter(|l| l.v.is_finite())
+            .map(|l| FibLevel { v: l.v, on: l.on, color: l.color.as_deref().map(color).unwrap_or(base) })
+            .collect(),
+        one: j.one,
+        trend: trend.on,
+        trend_color: trend.color.as_deref().map(color),
+        trend_width: trend.width.unwrap_or(1.0).clamp(0.5, 8.0),
+        trend_dash: trend.dash.unwrap_or(1).min(2),
+        width: j.width.unwrap_or(1.0).clamp(0.5, 8.0),
+        dash: j.dash.unwrap_or(0).min(2),
+        reverse: j.reverse,
+        bg: j.bg,
+        bg_alpha: j.bg_alpha.unwrap_or(0.15).clamp(0.0, 1.0),
+        label_h: match j.label_h.as_deref() {
+            Some("left") => LabelH::Left,
+            Some("center") => LabelH::Center,
+            Some("right") => LabelH::Right,
+            _ => LabelH::Inside,
+        },
+        label_v: match j.label_v.as_deref() {
+            Some("middle") => LabelV::Middle,
+            Some("bottom") => LabelV::Bottom,
+            _ => LabelV::Top,
+        },
+        prices: j.prices,
+        values: j.values,
+        percent: j.percent,
+        size: j.size.unwrap_or(10.5),
+        profile: j.profile,
+        ote: j.ote,
+    }
 }
 
 #[derive(Deserialize)]
@@ -157,21 +245,25 @@ pub struct DrawStateJson {
 /// One drawing; a malformed entry becomes a hidden placeholder so indices still match the browser's list.
 pub fn drawing(v: serde_json::Value) -> Drawing {
     match serde_json::from_value::<DrawJson>(v) {
-        Ok(j) => Drawing {
-            id: j.id,
-            kind: Kind::parse(&j.kind),
-            pts: j.pts.into_iter().filter(|p| p.t.is_finite() && p.p.is_finite()).map(|p| Pt { t: p.t, p: p.p }).collect(),
-            color: j.color.as_deref().map(color).unwrap_or(rgb(0xb0, 0x8d, 0x57)),
-            text: j.text.unwrap_or_default(),
-            width: j.width.unwrap_or(1.5).clamp(0.5, 8.0),
-            dash: j.dash.unwrap_or(0).min(2),
-            fill: j.fill,
-            ext: j.ext,
-            size: j.size.unwrap_or(0.0),
-            levels: j.levels.unwrap_or_default().into_iter().filter(|v| v.is_finite()).collect(),
-            hidden: j.hidden,
-            locked: j.locked,
-        },
+        Ok(j) => {
+            let c = j.color.as_deref().map(color).unwrap_or(rgb(0xb0, 0x8d, 0x57));
+            Drawing {
+                id: j.id,
+                kind: Kind::parse(&j.kind),
+                pts: j.pts.into_iter().filter(|p| p.t.is_finite() && p.p.is_finite()).map(|p| Pt { t: p.t, p: p.p }).collect(),
+                color: c,
+                text: j.text.unwrap_or_default(),
+                width: j.width.unwrap_or(1.5).clamp(0.5, 8.0),
+                dash: j.dash.unwrap_or(0).min(2),
+                fill: j.fill,
+                ext: j.ext,
+                size: j.size.unwrap_or(0.0),
+                levels: j.levels.unwrap_or_default().into_iter().filter(|v| v.is_finite()).collect(),
+                fib: j.fib.map(|f| fib_style(f, c)),
+                hidden: j.hidden,
+                locked: j.locked,
+            }
+        }
         Err(_) => Drawing { hidden: true, ..Drawing::new(Kind::Other, Vec::new(), rgb(0, 0, 0)) },
     }
 }
@@ -220,5 +312,13 @@ mod tests {
         assert_eq!(d.items[3].kind, Kind::Other);
         assert_eq!((d.sel.clone(), d.hover.as_deref(), d.unit.as_str()), (vec!["b".to_string()], Some("a"), "pips"));
         assert!(set_drawings_json(&mut c, "[").is_err());
+        // TradingView-style Fib settings
+        let json = r##"{"items":[{"id":"f","kind":"fib","pts":[{"t":1,"p":2},{"t":3,"p":4}],"color":"#b08d57",
+            "fib":{"levels":[{"v":0,"on":true,"color":"#787b86"},{"v":0.618,"on":false}],"one":false,"trend":{"on":false},
+            "reverse":true,"bg":true,"bgAlpha":0.2,"labelH":"right","labelV":"middle","percent":true,"profile":false}}]}"##;
+        set_drawings_json(&mut c, json).unwrap();
+        let f = c.drawings.items[0].fib.clone().unwrap();
+        assert_eq!((f.levels.len(), f.levels[1].on, f.levels[1].color, f.one, f.trend), (2, false, color("#b08d57"), false, false));
+        assert_eq!((f.reverse, f.bg, f.bg_alpha, f.label_h, f.label_v, f.percent, f.prices, f.profile), (true, true, 0.2, LabelH::Right, LabelV::Middle, true, true, false));
     }
 }

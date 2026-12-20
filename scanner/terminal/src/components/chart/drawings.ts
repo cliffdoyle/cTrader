@@ -19,6 +19,24 @@ export type Drawing = {
   id: string; kind: Kind; pts: Pt[]; color: string; text?: string;
   width?: number; dash?: 0 | 1 | 2; fill?: number; ext?: number; size?: number; levels?: number[];
   hidden?: boolean; locked?: boolean;
+  /** Fib retracement / extension settings (TradingView's Style tab); absent = the classic one-colour look. */
+  fib?: FibStyle;
+  /** Timeframes the drawing shows on (TradingView's Visibility tab); absent = all. */
+  tfs?: string[];
+};
+export type FibLevel = { v: number; on: boolean; color: string };
+export type FibStyle = {
+  levels: FibLevel[];
+  /** Every level in the drawing's colour. */
+  one: boolean;
+  trend: { on: boolean; color?: string; width: number; dash: 0 | 1 | 2 };
+  width: number; dash: 0 | 1 | 2;
+  reverse: boolean;
+  bg: boolean; bgAlpha: number;
+  labelH: "left" | "center" | "right"; labelV: "top" | "middle" | "bottom";
+  prices: boolean; values: boolean; percent: boolean; size: number;
+  /** Nova extras for the retracement: volume profile and the 0.618–0.79 OTE band. */
+  profile: boolean; ote: boolean;
 };
 
 const CLICKS: Record<Kind, number> = {

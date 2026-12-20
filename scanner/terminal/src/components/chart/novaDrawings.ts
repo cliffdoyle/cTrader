@@ -39,6 +39,24 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const clonePts = (pts: Pt[]) => pts.map((p) => ({ ...p }));
 let clipboard: Drawing[] = [];
 
+/** Style fields a template carries (TradingView's Template ▸ Save as default). */
+const STYLE_KEYS = ["color", "width", "dash", "fill", "ext", "size", "fib"] as const;
+export function loadTemplate(kind: Kind): Partial<Drawing> | null {
+  try {
+    return JSON.parse(localStorage.getItem(`nova.tpl.${kind}`) || "null");
+  } catch {
+    return null;
+  }
+}
+export function saveTemplate(d: Drawing) {
+  const t: Record<string, unknown> = {};
+  for (const k of STYLE_KEYS) if (d[k] !== undefined) t[k] = d[k];
+  localStorage.setItem(`nova.tpl.${d.kind}`, JSON.stringify(t));
+}
+export const clearTemplate = (kind: Kind) => localStorage.removeItem(`nova.tpl.${kind}`);
+/** A drawing's style back to the kind's defaults: removes every style field. */
+export const unstyled = (): Partial<Drawing> => Object.fromEntries(STYLE_KEYS.filter((k) => k !== "color").map((k) => [k, undefined]));
+
 export class DrawController {
   items: Drawing[] = [];
   sel = new Set<string>();
@@ -57,8 +75,18 @@ export class DrawController {
   private future: string[] = [];
   private snap = "[]";
   private meta = { digits: 2, pip: 0.0001, unit: "" };
+  /** Current timeframe: drawings with `tfs` show only on theirs. */
+  private tf = "";
 
   constructor(private chart: () => NovaChart | null, private cb: DrawCallbacks) {}
+
+  setTf(tf: string) {
+    this.tf = tf;
+    this.sync();
+  }
+  private shown(d: Drawing) {
+    return !d.tfs || d.tfs.includes(this.tf);
+  }
 
   setMeta(m: { digits: number; pip: number; unit: string }) {
     this.meta = m;
@@ -98,7 +126,7 @@ export class DrawController {
   sync(clean = false) {
     const ch = this.chart();
     if (!ch) return;
-    this.sent = this.hideAll ? [] : [...this.items];
+    this.sent = this.hideAll ? [] : this.items.filter((d) => this.shown(d));
     if (this.draft && !clean) this.sent.push(this.draft);
     const sel = clean ? [] : [...this.sel];
     if (this.draft && !clean) sel.push(this.draft.id);
@@ -163,6 +191,7 @@ export class DrawController {
     if (kind === "text") d.text = "Text";
     if (kind === "callout") d.text = "Note";
     if (kind === "brush") d.width = 2;
+    Object.assign(d, JSON.parse(JSON.stringify(loadTemplate(kind) ?? {})));
     return d;
   }
 
@@ -430,7 +459,7 @@ export class DrawController {
     } else if (mod && k === "y") this.redo();
     else if (mod && k === "c" && this.sel.size) this.copy();
     else if (mod && k === "v" && clipboard.length) this.paste();
-    else if (mod && k === "a" && this.items.some((d) => !d.hidden)) this.select(this.items.filter((d) => !d.hidden).map((d) => d.id));
+    else if (mod && k === "a" && this.items.some((d) => !d.hidden && this.shown(d))) this.select(this.items.filter((d) => !d.hidden && this.shown(d)).map((d) => d.id));
     else if (e.altKey && !mod) {
       const t = ({ t: "trend", h: "hline", j: "hray", v: "vline", f: "fib", c: "channel", b: "brush" } as Record<string, Kind>)[e.code.replace("Key", "").toLowerCase()];
       if (!t) return false;
