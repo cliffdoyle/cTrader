@@ -48,6 +48,62 @@ The first ever scan backfills about 7 days of history and marks those notificati
 - `ictscan/web/` — FastAPI app and static pages (Lightweight Charts by TradingView).
 - Tunable parameters: `ictscan/config.py`.
 
+## Terminal (`/app/`, 2026-12-19)
+A TradingView-style web terminal ("Nova Terminal", name in `terminal/src/brand.ts`) that will replace the scanner pages.
+Look (modelled on the Currency Pros terminal the user shared): warm light-grey canvas, white cards, black active states,
+gold accents, gold/charcoal candles, Inter; dark mode toggle in the sidebar and on the sign-in page (colours are CSS
+variables in `terminal/src/styles.css`, chart colours in `terminal/src/lib/theme.ts`). Layout: collapsible icon sidebar,
+symbol picker + timeframe pill + live price above the chart, drawing toolbar and community vote (`/api/v2/votes`, one
+take/skip per member per market per NY day) below it, right column = setup score card, scanner card (`/api/v2/scanner`:
+score/bias/live setups for all 46 markets; flagged markets from the flag button) and position-size card; the AI review
+opens as a panel over the chart with a numbered "What I looked at" list and Replay. Fib drawings carry a volume profile
+with the POC; swing points are marked with small triangles; drawings have undo/redo.
+Time axis like TradingView for Pepperstone/OANDA symbols: the trading day runs 17:00 → 17:00 New York, so the chart is
+given display times = NY clock + 7 h (`dispTime` in `terminal/src/lib/time.ts`). Daily/weekly candles carry their trading
+date (the candle opening Sunday 17:00 NY is Monday), intraday labels are NY clock, the new date appears at 17:00 NY,
+optional session-break lines mark each trading-day start, and the tag in the corner shows UTC-5/UTC-4. Drawings are still
+stored in real UTC (the drawing layer maps times through its own bar list); crypto bars that collide in the November DST
+hour are merged.
+- **Alerts** (`ictscan/alerts.py`, `/api/v2/alerts*`): per-member price alerts (rises to / falls to / crosses) checked
+  against the live quotes every second by a background thread; each fires once. The feed merges the member's alert events
+  with the scanner's MMXM / PDS / PBT notifications; the terminal polls it every 6 s, shows toasts (soft chime, can be
+  muted) and an unread badge, and draws active alerts as dashed gold lines (bell on a selected horizontal line creates
+  one). Email is optional: `ICTSCAN_SMTP_HOST/PORT/USER/PASSWORD/FROM` and a login that is an email address.
+- **Backtests** (`ictscan/backtests.py`, `/api/v2/backtests*`, page `#/backtest`): Rust engine in `backtester/`
+  (`nova-bt`, JSON in → JSON out; `cargo test --release`, built into the image by the Dockerfile's first stage at
+  `/app/bin/nova-bt`). Strategies (each is one Rust module; data, fills, stats and UI are shared):
+  `fib75` (any timeframe; skill's strategy-fib75.md), `pbtheory` (H4/H1 zones + M5 entries, port of
+  `engine/pbtheory.py`) and `m4h` (D1/H4/M30, port of `engine/m4h.py`, one entry × one target per run). Multi-timeframe
+  strategies declare `tfs` (timeframe → warm-up days loaded before the start) in `STRATEGIES`; the form then shows a
+  fixed timeframe label. The Rust ports match the Python engines trade for trade (same trades and R on 5 markets ×
+  E1–E5 and on 3 markets × 12 PB variants, 2026-12-20). Output: stats, monthly P&L, equity, in/out-of-sample split,
+  Monte Carlo (10,000 reshuffles for drawdowns + bootstrap fan), trades; `sweep` mode runs a parameter grid. One job
+  at a time; history comes from the chart cache (Open API, fetched once in 20k-candle chunks) and is streamed to the
+  engine in 20k-row batches (`ChartData.history_batches`), so a run of 1.09M candles (NAS100 + XAUUSD, M5 since 2020)
+  peaks at ≈ 175 MB in the container; cap 1.5M candles per run. Timing: that PB run takes ≈ 15 s from cache (first
+  download ≈ 8 min), the engine itself ≈ 1 s; 8 pairs × 7 years of H1 ≈ 10 s.
+- Removed 2026-12-20: S1–S4 setup detectors (`engine/setups.py` keeps only `ny`/`stage`), `backtest.py`,
+  `research.py`, the S1–S4 `/backtest` page (now redirects to the terminal's Backtest).
+Source in `terminal/` (React + TypeScript + Vite, Lightweight Charts v5 with our own drawing layer); `npm run build` writes
+the app into `ictscan/web/terminal/`, which FastAPI serves at `/app/` (commit the build — the Docker image copies only
+`ictscan/`). Dev: run the backend on port 8790 and `npm run dev` (proxies `/api`).
+- **Logins**: `ictscan/accounts.py`, `DATA_DIR/platform.db` (scrypt hashes, HttpOnly session cookie, 30 days). The first start
+  creates the admin from `ICTSCAN_USER`/`ICTSCAN_PASSWORD`; the admin adds members on the Members page (plan + end date —
+  an expired member cannot sign in; payments later). Classic pages accept the session or Basic auth; browsers without a
+  login are sent to the terminal's sign-in.
+- **API** `/api/v2/*` (`web/platform.py`): symbols with the broker's contract specs (Open API asset list + symbol by id,
+  read-only, cached a day in meta `symbol_specs`), candles for every market m1–w1 (`chartdata.py`: fetched from the Open
+  API on demand and cached in `DATA_DIR/chart.db`; scrolling back loads older history; without the Open API the scanner's
+  bars are resampled with broker-aligned buckets), live quotes for all 46 markets, the analysis checklist + score (from the
+  sweep / order-block / PB boards and live MMXM/PDS/PBT setups), per-user drawings and preferences, AI review.
+- **AI review** (`ai.py`): off until `ICTSCAN_AI_PROVIDER` (openai | anthropic | azure), `ICTSCAN_AI_KEY` and optionally
+  `ICTSCAN_AI_MODEL`/`ICTSCAN_AI_URL`/`ICTSCAN_AI_DAILY` are set in `deploy/.env`. Sends candles, checklist and drawings only.
+- Chart: timeframes 1m–W, NY-time axis, volume, EMA 20/50/200, previous-day high/low; tools trend, ray, horizontal line/ray,
+  vertical line, rectangle, Fib (0.25 … 0.79 with the OTE band and 0.75 highlighted), long/short position, text, measure;
+  magnet, drag/resize, colours, Delete/Esc, screenshot, full screen. Position size calculator uses the broker contract size
+  and converts the quote currency to USD with live quotes. Portfolio, Backtests, Live trades, Journal and Alerts pages are
+  placeholders for the next phase.
+
 ## Symbols and grades
 Scans NAS100, US30, US500 (S&P 500 CFD), EURUSD, GBPUSD, AUDUSD, USDCAD, USDJPY, XAUUSD and GBPJPY (`SYMBOLS` in
 `config.py`; add the digits in `web/static/common.js` and a cost in `backtest.py` when adding one). Every setup gets a
@@ -87,6 +143,12 @@ trend, on trigger only (live 7–11 Dec: ~67 1H and ~22 4H triggers a day across
 info notifications. Backtest: `python -m ictscan.pb_backtest [--symbols …] [--workers N]` on `hist-m4h.db` (broker H4 +
 5m from 21 Oct 2025, 1H built from 5m); 10 markets (US indices, gold, 6 FX): every timeframe × target × filter negative,
 best 4H with the 4H trend at 1R −0.06 R/trade (49.9 % wins), 4H all at 1R −0.08 R, 1H at 1R −0.13 R.
+Platform backtest (Rust `pbtheory`, 2026-12-20) on NAS100 + XAUUSD, M5 1 Jan 2020 → 19 Dec 2026, costs in (in-sample
+< 2024 ≤ out-of-sample): 4H zones are about break-even — 1R with trend 1,194 tr +0.032 R (IS −0.027 / OOS +0.108),
+2R with trend +0.019, 2R without the trend filter 1,773 tr +0.038 R (PF 1.06, max DD 47.5 R), 1R without +0.023,
+liquidity with trend 180 tr +0.009; inversion body ≥ 1 ATR makes 4H worse (−0.023). 1H zones negative (−0.010…−0.042).
+None reaches the pass bar (+0.15 R, PF 1.3); the 4H "edge" exists only after 2024 and a 47 R drawdown breaks any prop
+firm's limits.
 
 ## Order blocks tab (`/obs`)
 Tom Camp's order blocks (SMC lesson 3, video 0UyvuQ9HgBY) on the same 46 markets, H1 by default and H4: the last

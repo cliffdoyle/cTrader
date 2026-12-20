@@ -14,3 +14,17 @@ Source: https://youtu.be/5dProZ4q_lE ("I Automated My Trading Strategy So I Don'
 
 ## Not stated (⚙ to choose and test)
 Swing definition, which leg becomes "the range", minimum range size, how long the limit stays open, cancel if price hits target before entry, BE trigger, news filter, per-asset timeframes/tweaks, score weights.
+
+## Backtest (Rust engine `nova-bt`, terminal Backtest page) — 2026-12-20
+Rules as coded (`scanner/backtester/src/fib75.rs`): fractal swings (3 each side); BOS = body close above the last swing
+high; leg = lowest low since that swing high → highest high, complete when that high is a confirmed swing; range
+1.5–15 × ATR(14); FVG inside the leg within ±0.05 × range of the 75 % level (optional); buy limit at 75 %, stop = range
+low − spread, target = range high; order cancelled if the target trades first or after 60 candles; fills on the same
+candles, a candle touching stop and target = stop; costs from config (spread + round trip). Bearish = mirrored.
+- 8 pairs (USDJPY GBPJPY EURUSD GBPUSD NZDUSD CADCHF EURCHF EURCAD), H1, 2020-01-01 → 2026-12-19, 1 % risk not
+  compounded: 2,403 trades, win 27.1 %, PF 0.93, net −128 %, max DD 165 %; in sample (→2023) −127 %, out of sample
+  (2024→) −1 % (PF 1.00). Per pair: GBPJPY +41 %, GBPUSD +22 %, the rest negative (NZDUSD −67 %, CADCHF −53 %).
+- Without the FVG filter: 5,678 trades, PF 0.86, net −675 %.
+- 1 year M30 sweep (64 sets: entry 0.618–0.79, FVG on/off, min range 1–4 ATR, BE off/1.5R): all negative, best −32R.
+→ No edge in this reconstruction as a single uniform rule set. Ara's "portfolio mode" picks a timeframe and tweaks per
+pair — testable with the sweep, but per-pair selection must be judged on out-of-sample years only.

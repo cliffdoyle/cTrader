@@ -59,6 +59,15 @@ Tom: 1 % per trade, 2 % once the account is +4 %, back to 1 % below +4 %. The da
 minimum volume and the volume for 1 % of a configurable balance; it flags setups whose minimum risk exceeds 2 %.
 
 ## Status
+- 2026-12-20: **Rust port on the platform + NAS100/XAUUSD 2020→2026 test — still no edge.** `m4h` strategy in the
+  terminal Backtest (`scanner/backtester/src/m4h.rs`; matches `engine/m4h.py` trade for trade: 5 markets × E1–E5 and
+  the bias+momentum+London/NY AM filter, identical trades and R). NAS100 + XAUUSD, 1 Jan 2020 → 19 Dec 2026 (M30 fills,
+  D1/H4 warm-up), costs in, in-sample < 2024 ≤ out-of-sample, R per trade:
+  E1 × 2R 3,306 tr +0.008 (IS +0.032 / OOS −0.024) · E2 × 2R −0.042 · E3 × 2R −0.014 · E4 × 2R −0.140 · E5 × 2R −0.285 ·
+  liquidity targets −0.045…−0.201 · candle-end −0.078…−0.204 (wins 47–55 % but losers bigger).
+  Best filter: E1 × 2R bias+momentum 1,039 tr +0.042 (PF 1.06, IS +0.106 → OOS −0.044 = fails out of sample);
+  + London/NY AM 606 tr +0.033 (IS +0.090 → OOS −0.053). London/NY AM alone −0.018. Nothing near the pass bar.
+  Job ids and lines in session `files/m4h-results.txt`.
 - 2026-11-29: **Live 4H scan replaced** by the previous-day sweep scanner (user: show only pairs whose previous day
   high/low was swept). `/m4h` redirects to `/sweeps`; `engine/m4h_live.py` and `m4h.html` removed; `engine/m4h.py` +
   `m4h_backtest.py` kept for research. See README "Previous-day sweep scanner" and findings.md 2026-11-29.
