@@ -74,6 +74,9 @@ pub struct Trade {
     pub range_low: f64,
     pub range_high: f64,
     pub fvg: Option<[f64; 2]>,
+    /// strategy-specific evidence for charts and analysis (ifvg)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ev: Option<serde_json::Value>,
     #[serde(skip)]
     pub i_entry: usize,
     #[serde(skip)]

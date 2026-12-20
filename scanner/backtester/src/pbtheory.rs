@@ -221,6 +221,7 @@ pub fn run(h4: &[Bar], h1: &[Bar], m5: &[Bar], p: &Params, spread: f64, cost: f6
                         fvg: Some(if bull { [z.lo, z.hi] } else { [-z.hi, -z.lo] }),
                         i_entry: j,
                         i_exit: k,
+                        ev: None,
                     });
                 }
             }

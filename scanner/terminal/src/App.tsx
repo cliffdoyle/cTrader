@@ -14,9 +14,10 @@ import { AlertsPage } from "./pages/Alerts";
 import { BacktestPage } from "./pages/Backtest";
 import { Toasts, useAlerts } from "./components/Alerts";
 import { Terminal } from "./pages/Terminal";
+import { ChartLab } from "./pages/ChartLab";
 
-type Route = "charts" | "backtest" | "portfolio" | "automation" | "journal" | "alerts" | "news" | "admin";
-const ROUTES: Route[] = ["charts", "backtest", "portfolio", "automation", "journal", "alerts", "news", "admin"];
+type Route = "charts" | "backtest" | "portfolio" | "automation" | "journal" | "alerts" | "news" | "admin" | "chart-lab";
+const ROUTES: Route[] = ["charts", "backtest", "portfolio", "automation", "journal", "alerts", "news", "admin", "chart-lab"];
 const parts = () => window.location.hash.replace(/^#\/?/, "").split("?")[0].split("/");
 const route = (): Route => {
   const r = parts()[0] as Route;
@@ -131,6 +132,7 @@ export default function App() {
         {page === "charts" && <Terminal symbols={symbols} quotes={quotes} ai={ai} />}
         {page === "admin" && user.role === "admin" && <Members me={user} />}
         {page === "backtest" && <BacktestPage id={sub} symbols={symbols} />}
+        {page === "chart-lab" && <ChartLab symbols={symbols} />}
         {page === "portfolio" && (
           <Soon crumb="Portfolio" title="Portfolio" intro="Your strategies side by side — each market on its own timeframe and rules, combined into one portfolio."
             plan={["Portfolio mode: the markets/timeframes that survived validation, bundled", "Equity curve, drawdown, best and worst month", "Live tracking month by month"]} />

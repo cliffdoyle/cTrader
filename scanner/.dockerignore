@@ -6,3 +6,4 @@ deploy/
 install-autostart.ps1
 terminal/
 backtester/target/
+chart/target/

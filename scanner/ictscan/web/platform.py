@@ -16,6 +16,8 @@ from ..accounts import AccountError, Accounts
 from ..alerts import AlertWatcher, email_ready
 from ..backtests import TFS as BT_TFS, STRATEGIES, Backtests, find_engine
 from ..chartdata import TF_SEC
+from ..shots import SIZES as SHOT_SIZES, Shots
+from ..lab import Lab
 from ..config import ALERT_SETUPS, DASH_PASSWORD, DASH_USER, M4H_SYMBOLS, SYMBOLS
 
 COOKIE = "tsid"
@@ -457,6 +459,34 @@ def create_router(store, scanner, accounts: Accounts, charts):
     @r.get("/backtests/{bid}")
     def backtest_get(bid: str, request: Request):
         return own_backtest(request, bid)
+
+    shots = Shots(charts)
+    lab = Lab(charts)
+    lab_cache: dict[str, dict] = {}
+
+    @r.get("/backtests/{bid}/lab")
+    def backtest_lab(bid: str, request: Request):
+        """Strategy lab: per-trade measurements bucketed by tune (2020–23) / validate (2024–25) years + candidate rules."""
+        job = own_backtest(request, bid)
+        if job.get("status") != "done" or not job.get("result"):
+            raise HTTPException(409, "backtest not finished")
+        if bid not in lab_cache:
+            if len(lab_cache) > 20:
+                lab_cache.clear()
+            lab_cache[bid] = lab.analyze(job)
+        return lab_cache[bid]
+
+    @r.get("/backtests/{bid}/shot")
+    def backtest_shot(bid: str, request: Request, i: int, size: str = "full", dark: int = 0):
+        """Annotated PNG of trade `i` (index in result.trades), drawn by the Rust chart; immutable → browser-cached."""
+        job = own_backtest(request, bid)
+        if not job.get("result") or not 0 <= i < len(job["result"]["trades"]):
+            raise HTTPException(404, "unknown trade")
+        try:
+            png = shots.png(job, i, size if size in SHOT_SIZES else "full", bool(dark))
+        except RuntimeError as e:
+            raise HTTPException(503, str(e)) from None
+        return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
     @r.delete("/backtests/{bid}")
     def backtest_delete(bid: str, request: Request):

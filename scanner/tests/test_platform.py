@@ -107,6 +107,40 @@ class AlertAndBacktestTests(unittest.TestCase):
             self.assertEqual((t["entry"], t["exit"], t["outcome"]), (10.0, 16.0, "target"))
             self.assertAlmostEqual(t["r"], (6 - 0.00017) / (2 + 0.00002), places=9)  # stop = range low − spread; minus round-trip cost
 
+    def test_strategy_lab_measures_trades_and_keeps_the_lock_year_out(self):
+        from ictscan.lab import Lab
+        t0 = 1609459200  # 2021-01-01
+
+        def ev(t, win):
+            return {"window": "ny", "ws": t - 1800, "we": t + 9000, "bias_t": t - 86400, "stop": "leg", "target": "liquidity",
+                    "liq_t": None, "zone": {"tf": "h1", "lo": 90.0, "hi": 100.0, "formed": t - 7200, "tap_t": t - 3600},
+                    "sweep": {"kind": "equal" if win else "previous day", "side": "low", "level": 99.0, "t": t - 600},
+                    "leg": {"t0": t - 1200, "p0": 104.0, "t1": t - 300, "p1": 98.0},
+                    "gap": {"tf_secs": 300, "lo": 100.5, "hi": 101.5, "t0": t - 900, "t1": t - 600},
+                    "inv": {"tf_secs": 300, "t0": t - 300, "t1": t}}
+        trades = []
+        for k in range(500):
+            t, win = t0 + k * 86400 * 4, k % 2 == 0  # spans 2021 → 2026
+            trades.append({"symbol": "NAS100", "dir": "long", "t_entry": t, "t_exit": t + 3600, "entry": 102.0, "stop": 97.0,
+                           "target": 112.0, "exit": 112.0 if win else 97.0, "r": 2.0 if win else -1.0, "ev": ev(t, win)})
+
+        def batches(sym, tf, a, b):
+            sec = 3600 if tf == "h1" else 86400
+            return iter([[(x, 100.0, 105.0, 95.0, 100.0, 1.0) for x in range(a - a % sec, b, sec)]])
+        res = Lab(mock.Mock(history_batches=batches)).analyze({"result": {"trades": trades}})
+        n_lock = sum(1 for t in trades if t["t_entry"] >= 1767225600)
+        self.assertEqual(res["baseline"]["lock"]["n"], n_lock)
+        self.assertEqual(res["baseline"]["tune"]["n"] + res["baseline"]["validate"]["n"] + n_lock, len(trades))
+        sweep = next(f for f in res["features"] if f["name"] == "Swept level")
+        eq = next(b for b in sweep["buckets"] if b["label"] == "equal")
+        self.assertEqual((eq["tune"]["avg"], eq["tune"]["win"]), (2.0, 100.0))
+        self.assertTrue(all(trades[i]["t_entry"] < 1767225600 for b in sweep["buckets"] for i in b["idx"]))  # lock never listed
+        entry_vs_zone = next(f for f in res["features"] if f["name"] == "Entry above zone (×ATR)")
+        filled = [b["label"] for b in entry_vs_zone["buckets"] if b["idx"]]
+        self.assertEqual(filled, ["≥ 0.20"])  # (102 − 100) / ATR 10
+        rule = next(r for r in res["rules"] if r["rule"] == "Swept level = equal")
+        self.assertEqual((rule["tune"]["avg"], rule["holds"]), (2.0, True))
+
     def test_ifvg_one_minute_filter_keeps_only_the_windows_and_their_lead_in(self):
         from ictscan.backtests import near_ifvg_window
         dec = 1797292800  # 2026-12-15 00:00 UTC (New York = UTC−5)
@@ -148,6 +182,43 @@ class AlertAndBacktestTests(unittest.TestCase):
             self.assertEqual(job["status"], "done", job["message"])
             self.assertEqual(calls, [("EURUSD", "d1", 400), ("EURUSD", "h4", 120), ("EURUSD", "m30", 0)])
             self.assertEqual((job["settings"]["tf"], job["result"]["bars"], job["summary"]["trades"]), ("m30", 120, 0))
+
+    def test_trade_screenshot_request_draws_the_evidence_in_two_panels(self):
+        from ictscan.shots import Shots, find_shot
+        t0 = 1797341400  # Tue 15 Dec 2026 08:30 NY
+        ev = {"window": "ny", "ws": t0, "we": t0 + 12600, "bias_t": t0 - 86400, "stop": "leg", "target": "liquidity",
+              "liq_t": t0 - 7200, "zone": {"tf": "h1", "lo": 100.0, "hi": 102.0, "formed": t0 - 18000, "tap_t": t0 - 3600},
+              "sweep": {"kind": "previous day", "side": "low", "level": 99.0, "t": t0 + 600},
+              "leg": {"t0": t0 - 600, "p0": 104.0, "t1": t0 + 900, "p1": 98.5},
+              "gap": {"tf_secs": 120, "lo": 100.5, "hi": 101.5, "t0": t0 + 360, "t1": t0 + 720},
+              "inv": {"tf_secs": 120, "t0": t0 + 1080, "t1": t0 + 1200}}
+        trade = {"symbol": "NAS100", "dir": "long", "t_entry": t0 + 1200, "t_exit": t0 + 4800, "entry": 101.8, "stop": 98.0,
+                 "target": 108.0, "exit": 108.0, "r": 1.6, "outcome": "target", "ev": ev}
+        seen = []
+
+        def batches(sym, tf, a, b):
+            seen.append(tf)
+            sec = {"m1": 60, "m5": 300, "h1": 3600, "h4": 14400}[tf]
+            hi = 100.8 if tf == "m5" else 101.0  # the 5m candles before the entry are lower than the full 1H candle
+            s0 = a + (-a) % sec  # candles open on the clock, like real data
+            return iter([[(s0 + k * sec, 100.0, hi, 99.0, 100.5, 1.0) for k in range((b - s0) // sec + 1)]])
+        req = Shots(mock.Mock(history_batches=batches)).request({"result": {"tf": "m5", "trades": [trade]}}, 0)
+        ctx, exe = req["panels"]
+        self.assertEqual(seen, ["m1", "h1", "m5"])  # 2m gap → execution on 1m; 1H zone → 1H context; 5m → the entry candle
+        labels = [o.get("label") for o in exe["overlays"]]
+        self.assertIn("2m FVG → inversed", labels)
+        self.assertIn("Swept: previous day low", labels)
+        self.assertIn("TP 1H liquidity", labels)
+        self.assertIn("1H bullish FVG · 2.0 pts (tapped)", labels)
+        self.assertTrue(any(o["kind"] == "rect" and o["p0"] == 100.0 and o["p1"] == 102.0 for o in ctx["overlays"]))  # the 1H FVG
+        # the context candle holding the entry shows only what had printed by then; later candles are faded
+        k = next(j for j, b in enumerate(ctx["bars"]) if b[0] <= trade["t_entry"] < b[0] + 3600)
+        self.assertEqual((ctx["bars"][k][2], ctx["fade_after"]), (100.8, ctx["bars"][k][0] + 3600))
+        self.assertEqual(ctx["bars"][k + 1][2], 101.0)
+        self.assertIn("+1.60R", req["header_right"])
+        if find_shot():  # the Rust renderer turns it into a PNG
+            png = Shots(mock.Mock(history_batches=batches)).png({"result": {"tf": "m5", "trades": [trade]}}, 0, "thumb")
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
 
 
 class TerminalApiTests(unittest.TestCase):

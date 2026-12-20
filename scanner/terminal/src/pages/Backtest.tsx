@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, BookOpen, ChevronDown, ChevronLeft, ChevronRight, FlaskConical, Info, Loader2, Play, Trash2, X, Zap } from "lucide-react";
-import { CandlestickSeries, ColorType, LineStyle, createChart, createSeriesMarkers, type UTCTimestamp } from "lightweight-charts";
 import { api } from "../api";
-import type { Bar, BtJob, BtMeta, BtResult, BtStats, BtStrategy, BtTrade, SymbolInfo } from "../types";
-import { PALETTE, useTheme } from "../lib/theme";
-import { TF_SEC, dispTime, fmtPrice } from "../lib/time";
+import type { BtJob, BtMeta, BtResult, BtStats, BtStrategy, BtTrade, LabResult, LabStats, SymbolInfo } from "../types";
+import { useTheme } from "../lib/theme";
+import { fmtPrice } from "../lib/time";
 import { Page } from "./Soon";
 
 const PRESETS: Record<string, string[]> = {
@@ -475,79 +474,38 @@ function Calendar({ r }: { r: BtResult }) {
   );
 }
 
-/* ---------- trades ---------- */
-function useBars(sym: string, tf: string, t: BtTrade, n = 90) {
-  const [bars, setBars] = useState<Bar[] | null>(null);
-  const sec = TF_SEC[tf as keyof typeof TF_SEC] || 3600;
-  // long trades on small timeframes: widen the window so the entry stays in view
-  const want = Math.min(Math.max(n, Math.ceil((t.t_exit - t.t_entry) / sec) + 50), 600);
-  useEffect(() => {
-    let off = false;
-    api.get<{ bars: Bar[] }>(`/bars/${sym}/${tf}?n=${want}&before=${t.t_exit + 22 * sec}`).then((r) => !off && setBars(r.bars)).catch(() => !off && setBars([]));
-    return () => {
-      off = true;
-    };
-  }, [sym, tf, t.t_exit, want, sec]);
-  return bars;
-}
+/* ---------- trades: annotated screenshots drawn on the server by the Rust chart ---------- */
+const TFN: Record<number, string> = { 60: "1m", 120: "2m", 180: "3m", 240: "4m", 300: "5m", 900: "15m" };
+const shotUrl = (id: string, idx: number, size: "thumb" | "full", dark: boolean) =>
+  `/api/v2/backtests/${id}/shot?i=${idx}&size=${size}&dark=${dark ? 1 : 0}`;
 
-function MiniTrade({ t, tf, onOpen }: { t: BtTrade; tf: string; onOpen: () => void }) {
-  const bars = useBars(t.symbol, tf, t);
-  const W = 320, H = 150, P = 8, R = 44;
-  let body = <div className="empty small">Loading…</div>;
-  if (bars && bars.length > 5) {
-    const lo = Math.min(t.stop, t.target, ...bars.map((b) => b.low)), hi = Math.max(t.stop, t.target, ...bars.map((b) => b.high));
-    const x = (i: number) => P + (i / (bars.length - 1)) * (W - P - R), y = (v: number) => P + ((hi - v) / (hi - lo || 1)) * (H - 2 * P);
-    const idx = (ts: number) => { let k = bars.findIndex((b) => b.time >= ts); if (k < 0) k = bars.length - 1; return k; };
-    const ie = idx(t.t_entry), ix = idx(t.t_exit);
-    const lab = (v: number, s: string, c: string) => <text x={W - R + 4} y={y(v) + 3} className={`tl ${c}`}>{s}</text>;
-    body = (
-      <svg viewBox={`0 0 ${W} ${H}`} className="mini">
-        <rect x={x(ie)} y={P} width={Math.max(2, x(ix) - x(ie))} height={H - 2 * P} className="shade" />
-        {bars.map((b, i) => <line key={i} x1={x(i)} x2={x(i)} y1={y(b.high)} y2={y(b.low)} className={b.close >= b.open ? "cu" : "cd"} />)}
-        <line x1={x(ie)} x2={W - R} y1={y(t.target)} y2={y(t.target)} className="tp" />
-        <line x1={x(ie)} x2={W - R} y1={y(t.stop)} y2={y(t.stop)} className="sl" />
-        <line x1={x(ie)} x2={W - R} y1={y(t.entry)} y2={y(t.entry)} className="en" />
-        <circle cx={x(ie)} cy={y(t.entry)} r="2.6" className="dot" />
-        <circle cx={x(ix)} cy={y(t.exit)} r="2.6" className={t.r > 0 ? "dot-w" : "dot-l"} />
-        {lab(t.target, "TP", "tp")}{lab(t.stop, "SL", "sl")}{lab(t.entry, "Entry", "en")}
-      </svg>
-    );
-  } else if (bars) body = <div className="empty small">No candles</div>;
+function ShotCard({ id, t, onOpen }: { id: string; t: BtTrade; onOpen: () => void }) {
+  const [theme] = useTheme();
+  const [state, setState] = useState<"loading" | "ok" | "err">("loading");
+  const ev = t.ev;
   return (
-    <button className="trade-card" onClick={onOpen}>
-      <div className="trade-chart">{body}</div>
-      <div className="trade-foot"><span><b>{t.symbol} {t.dir === "long" ? "Long" : "Short"}</b> · {utc(t.t_entry)}</span><b className={tone(t.r)}>{t.r >= 0 ? "+" : ""}{t.r.toFixed(2)}R</b></div>
+    <button className="trade-card shot" onClick={onOpen}>
+      <div className="trade-shot">
+        {state === "loading" && <div className="empty small">Rendering…</div>}
+        {state === "err" && <div className="empty small">No chart</div>}
+        <img loading="lazy" alt="" src={shotUrl(id, t.idx ?? 0, "thumb", theme === "dark")} style={state === "ok" ? undefined : { opacity: 0 }}
+          onLoad={() => setState("ok")} onError={() => setState("err")} />
+      </div>
+      <div className="trade-foot">
+        <span><b>{t.symbol} {t.dir === "long" ? "Long" : "Short"}</b> · {utc(t.t_entry)}
+          {ev && <em> · {ev.window === "ny" ? "NY AM" : "Asian"} · {TFN[ev.inv.tf_secs] || ""} · {ev.sweep ? ev.sweep.kind : "no sweep"}</em>}</span>
+        <b className={tone(t.r)}>{t.r >= 0 ? "+" : ""}{t.r.toFixed(2)}R</b>
+      </div>
     </button>
   );
 }
 
-function TradeModal({ trades, i, tf, digits, onNav, onClose }: { trades: BtTrade[]; i: number; tf: string; digits: (s: string) => number; onNav: (i: number) => void; onClose: () => void }) {
+function TradeModal({ id, trades, i, digits, onNav, onClose }: { id: string; trades: BtTrade[]; i: number; digits: (s: string) => number; onNav: (i: number) => void; onClose: () => void }) {
   const t = trades[i];
-  const bars = useBars(t.symbol, tf, t, 140);
-  const el = useRef<HTMLDivElement>(null);
   const [theme] = useTheme();
-  useEffect(() => {
-    if (!el.current || !bars?.length) return;
-    const p = PALETTE[theme];
-    const chart = createChart(el.current, {
-      autoSize: true, layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: p.text, fontFamily: "Inter Variable, Inter, sans-serif", fontSize: 11 },
-      grid: { vertLines: { color: p.grid }, horzLines: { color: p.grid } }, rightPriceScale: { borderVisible: false }, timeScale: { borderVisible: false, timeVisible: true },
-    });
-    const s = chart.addSeries(CandlestickSeries, { upColor: p.up, downColor: p.down, borderUpColor: p.upBorder, borderDownColor: p.downBorder, wickUpColor: p.wickUp, wickDownColor: p.wickDown, priceLineVisible: false, lastValueVisible: false });
-    s.setData(bars.map((b) => ({ time: dispTime(b.time) as UTCTimestamp, open: b.open, high: b.high, low: b.low, close: b.close })));
-    s.applyOptions({ priceFormat: { type: "price", precision: digits(t.symbol), minMove: 1 / 10 ** digits(t.symbol) } });
-    s.createPriceLine({ price: t.target, color: "#1f9d55", lineStyle: LineStyle.Dashed, title: "TP", lineWidth: 1 });
-    s.createPriceLine({ price: t.stop, color: "#d14343", lineStyle: LineStyle.Dashed, title: "SL", lineWidth: 1 });
-    s.createPriceLine({ price: t.entry, color: p.labelText, lineStyle: LineStyle.Solid, title: "Entry", lineWidth: 1 });
-    const near = (ts: number) => bars.reduce((a, b) => (Math.abs(b.time - ts) < Math.abs(a.time - ts) ? b : a)).time;
-    createSeriesMarkers(s, [
-      { time: dispTime(near(t.t_entry)) as UTCTimestamp, position: t.dir === "long" ? "belowBar" : "aboveBar", shape: t.dir === "long" ? "arrowUp" : "arrowDown", color: p.labelText, text: "Entry" },
-      { time: dispTime(near(t.t_exit)) as UTCTimestamp, position: "aboveBar", shape: "circle", color: t.r > 0 ? "#1f9d55" : "#d14343", text: t.outcome },
-    ]);
-    chart.timeScale().fitContent();
-    return () => chart.remove();
-  }, [bars, t, theme, digits]);
+  const [loaded, setLoaded] = useState(false);
+  const url = shotUrl(id, t.idx ?? 0, "full", theme === "dark");
+  useEffect(() => setLoaded(false), [url]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -557,27 +515,101 @@ function TradeModal({ trades, i, tf, digits, onNav, onClose }: { trades: BtTrade
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, [i, trades.length, onNav, onClose]);
-  const dg = digits(t.symbol);
+  const dg = digits(t.symbol), ev = t.ev, risk = Math.abs(t.entry - t.stop);
   return (
     <div className="modal-bg" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <header><b>{t.symbol} {t.dir === "long" ? "Long" : "Short"} · {utc(t.t_entry)}</b><button className="icon-btn" onClick={onClose}><X size={15} /></button></header>
-        <div className="modal-chart" ref={el}>{!bars && <div className="empty small">Loading…</div>}</div>
+      <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+        <header><b>{t.symbol} {t.dir === "long" ? "Long" : "Short"} · {utc(t.t_entry)}</b>
+          <span className="modal-actions"><a className="ghost-btn small" href={url} target="_blank" rel="noreferrer">Open full size</a>
+            <button className="icon-btn" onClick={onClose}><X size={15} /></button></span></header>
+        <div className="modal-shot">
+          {!loaded && <div className="empty small">Rendering chart…</div>}
+          <img src={url} alt="" onLoad={() => setLoaded(true)} style={loaded ? undefined : { opacity: 0 }} />
+        </div>
         <div className="modal-grid">
           <div><span>Result</span><b className={tone(t.r)}>{t.r >= 0 ? "+" : ""}{t.r.toFixed(2)}R · {t.outcome}</b></div>
           <div><span>Entry</span><b>{fmtPrice(t.entry, dg)}</b></div>
-          <div><span>Stop</span><b>{fmtPrice(t.stop, dg)}</b></div>
+          <div><span>Stop</span><b>{fmtPrice(t.stop, dg)} <em className="muted">({fmtPrice(risk, dg)})</em></b></div>
           <div><span>Target</span><b>{fmtPrice(t.target, dg)}</b></div>
-          <div><span>Closed at</span><b>{fmtPrice(t.exit, dg)}</b></div>
           <div><span>Closed</span><b>{utc(t.t_exit)}</b></div>
+          {ev && <>
+            <div><span>Session</span><b>{ev.window === "ny" ? "NY morning" : "Asian"}</b></div>
+            <div><span>Trigger</span><b>{TFN[ev.inv.tf_secs] || ev.inv.tf_secs + "s"} inversion</b></div>
+            <div><span>Swept</span><b>{ev.sweep ? `${ev.sweep.kind} ${ev.sweep.side}` : "—"}</b></div>
+            <div><span>HTF level</span><b>{ev.zone ? `${ev.zone.tf.toUpperCase()} FVG` : "—"}</b></div>
+          </>}
         </div>
         <footer>
           <button className="ghost-btn" disabled={i <= 0} onClick={() => onNav(i - 1)}><ChevronLeft size={14} /> Newer</button>
-          <span className="muted small">{i + 1} of {trades.length}</span>
+          <span className="muted small">{i + 1} of {trades.length} · ← → keys</span>
           <button className="ghost-btn" disabled={i >= trades.length - 1} onClick={() => onNav(i + 1)}>Older <ChevronRight size={14} /></button>
         </footer>
       </div>
     </div>
+  );
+}
+/* ---------- strategy lab ---------- */
+function LabBar({ v, max, cls }: { v: number | null; max: number; cls: string }) {
+  if (v == null) return <div className="lab-bar-track"><i /></div>;
+  const w = Math.min(50, (Math.abs(v) / max) * 50);
+  return (
+    <div className="lab-bar-track">
+      <i className={`lab-bar-fill ${cls} ${v < 0 ? "neg" : ""}`} style={v < 0 ? { right: "50%", width: `${w}%` } : { left: "50%", width: `${w}%` }} />
+      <span className={`lab-bar-val ${v < 0 ? "left" : ""}`}>{v >= 0 ? "+" : ""}{v.toFixed(2)}R</span>
+    </div>
+  );
+}
+
+function StrategyLab({ id, pick, onPick }: { id: string; pick: string | null; onPick: (p: { label: string; idx: number[] } | null) => void }) {
+  const [res, setRes] = useState<LabResult | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    api.get<LabResult>(`/backtests/${id}/lab`).then(setRes).catch((e) => setErr((e as Error).message));
+  }, [id]);
+  if (err) return <div className="warn small">{err}</div>;
+  if (!res) return <div className="empty small">Measuring every trade…</div>;
+  const b = res.baseline;
+  const st = (s: LabStats) => (s.n ? `${s.avg! >= 0 ? "+" : ""}${s.avg!.toFixed(3)}R · ${s.n}` : "—");
+  const feats = all ? res.features : res.features.slice(0, 8);
+  const max = Math.max(0.5, ...res.features.flatMap((f) => f.buckets.flatMap((x) => [Math.abs(x.tune.avg ?? 0), Math.abs(x.validate.avg ?? 0)])).map((v) => Math.min(v, 1.5)));
+  return (
+    <>
+      <div className="lab-periods">
+        <div><span>Tune · {res.periods.tune}</span><b className={tone(b.tune.avg ?? 0)}>{st(b.tune)}</b><em>rules are searched here</em></div>
+        <div><span>Validate · {res.periods.validate}</span><b className={tone(b.validate.avg ?? 0)}>{st(b.validate)}</b><em>rules are only checked here</em></div>
+        <div><span>Lock · {res.periods.lock}</span><b>{b.lock.n} trades</b><em>untouched until the final test</em></div>
+      </div>
+      <h4 className="lab-h">Candidate rules <small>— best rule per measurement, ranked on the tune years; ✓ = also better in the validate years</small></h4>
+      <table className="table compact lab-rules">
+        <thead><tr><th /><th>Rule (keep only trades where…)</th><th>Kept</th><th>Tune</th><th>Validate</th><th>t</th></tr></thead>
+        <tbody>{res.rules.map((r) => (
+          <tr key={r.rule} className={r.holds ? "holds" : ""}>
+            <td>{r.holds ? "✓" : ""}</td><td>{r.rule}</td><td>{r.kept}%</td>
+            <td className={tone(r.tune.avg ?? 0)}>{st(r.tune)}</td><td className={tone(r.validate.avg ?? 0)}>{st(r.validate)}</td><td>{r.t.toFixed(2)}</td>
+          </tr>))}</tbody>
+      </table>
+      <p className="footnote">{res.note}</p>
+      <h4 className="lab-h">Measurements <small>— trades split into groups; <i className="lg-tune" /> tune <i className="lg-val" /> validate avg R. Click a group to see its trades below.</small></h4>
+      <div className="lab-feats">
+        {feats.map((f) => (
+          <div key={f.name} className="lab-feat">
+            <header>{f.name}</header>
+            {f.buckets.map((x) => {
+              const key = `${f.name}: ${x.label}`;
+              return (
+                <button key={x.label} className={`lab-row ${pick === key ? "on" : ""}`} onClick={() => onPick(pick === key ? null : { label: key, idx: x.idx })}>
+                  <span className="lab-lbl">{x.label}<em>{x.tune.n} · {x.validate.n}</em></span>
+                  <LabBar v={x.tune.avg} max={max} cls="tune" />
+                  <LabBar v={x.validate.avg} max={max} cls="val" />
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      {res.features.length > 8 && <button className="ghost-btn center-btn" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${res.features.length} measurements`}</button>}
+    </>
   );
 }
 
@@ -585,6 +617,9 @@ function TradeModal({ trades, i, tf, digits, onNav, onClose }: { trades: BtTrade
 function Report({ id, symbols, meta }: { id: string; symbols: SymbolInfo[]; meta: BtMeta | null }) {
   const [job, setJob] = useState<BtJob | null>(null);
   const [filter, setFilter] = useState<"all" | "win" | "loss">("all");
+  const [fs, setFs] = useState({ win: "all", tf: "all", sweep: "all" });
+  const [pick, setPick] = useState<{ label: string; idx: Set<number> } | null>(null);
+  const tradesRef = useRef<HTMLElement>(null);
   const [shown, setShown] = useState(9);
   const [open, setOpen] = useState<number | null>(null);
   useEffect(() => {
@@ -602,9 +637,20 @@ function Report({ id, symbols, meta }: { id: string; symbols: SymbolInfo[]; meta
   }, [id]);
   const r = job?.result || null;
   const trades = useMemo(() => {
-    const all = [...(r?.trades || [])].reverse();
-    return filter === "all" ? all : all.filter((t) => (filter === "win" ? t.r > 0 : t.r <= 0));
-  }, [r, filter]);
+    const all = (r?.trades || []).map((t, idx) => ({ ...t, idx })).reverse();
+    return all.filter((t) => (filter === "all" || (filter === "win" ? t.r > 0 : t.r <= 0))
+      && (fs.win === "all" || t.ev?.window === fs.win)
+      && (fs.tf === "all" || String(t.ev?.inv.tf_secs) === fs.tf)
+      && (fs.sweep === "all" || (t.ev?.sweep ? `${t.ev.sweep.kind} ${t.ev.sweep.side}` : "none") === fs.sweep)
+      && (!pick || pick.idx.has(t.idx)));
+  }, [r, filter, fs, pick]);
+  const evOpts = useMemo(() => {
+    const ev = (r?.trades || []).map((t) => t.ev).filter(Boolean) as NonNullable<BtTrade["ev"]>[];
+    return {
+      tf: [...new Set(ev.map((e) => e.inv.tf_secs))].sort((a, b) => a - b),
+      sweep: [...new Set(ev.map((e) => (e.sweep ? `${e.sweep.kind} ${e.sweep.side}` : "none")))].sort(),
+    };
+  }, [r]);
   const digits = (s: string) => symbols.find((x) => x.symbol === s)?.digits ?? 5;
   if (!job) return <Page crumb="Backtest" title="Backtest"><div className="empty">Loading…</div></Page>;
   const s = job.settings;
@@ -670,17 +716,35 @@ function Report({ id, symbols, meta }: { id: string; symbols: SymbolInfo[]; meta
           </section>
         </>
       )}
-      <section className="card report"><header className="card-head"><span>07 · Trades</span>
-        <div className="seg">{(["all", "win", "loss"] as const).map((f) => <button key={f} className={filter === f ? "on" : ""} onClick={() => { setFilter(f); setShown(9); }}>{f === "all" ? "All" : f === "win" ? "Winners" : "Losers"}</button>)}</div>
-        <span className="muted small">{trades.length} trades, newest first</span></header>
-        <div className="trade-grid">{trades.slice(0, shown).map((t, i) => <MiniTrade key={`${t.symbol}${t.t_entry}`} t={t} tf={r.tf} onOpen={() => setOpen(i)} />)}</div>
-        {shown < trades.length && <button className="ghost-btn center-btn" onClick={() => setShown(shown + 9)}>Show more</button>}
+      {evOpts.tf.length > 0 && (
+        <section className="card report"><header className="card-head"><span>07 · Strategy lab — what separates winners from losers</span></header>
+          <StrategyLab id={id} pick={pick?.label ?? null} onPick={(p) => {
+            setPick(p ? { label: p.label, idx: new Set(p.idx) } : null);
+            setShown(12);
+            if (p) setTimeout(() => tradesRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+          }} />
+        </section>
+      )}
+      <section ref={tradesRef} className="card report"><header className="card-head"><span>08 · Trades</span>
+        {pick && <button className="chip-btn on" onClick={() => setPick(null)}>{pick.label} ✕</button>}
+        <div className="seg">{(["all", "win", "loss"] as const).map((f) => <button key={f} className={filter === f ? "on" : ""} onClick={() => { setFilter(f); setShown(12); }}>{f === "all" ? "All" : f === "win" ? "Winners" : "Losers"}</button>)}</div>
+        {evOpts.tf.length > 0 && <div className="shot-filters">
+          <select value={fs.win} onChange={(e) => { setFs({ ...fs, win: e.target.value }); setShown(12); }}>
+            <option value="all">All sessions</option><option value="ny">NY morning</option><option value="asian">Asian</option></select>
+          <select value={fs.tf} onChange={(e) => { setFs({ ...fs, tf: e.target.value }); setShown(12); }}>
+            <option value="all">All triggers</option>{evOpts.tf.map((x) => <option key={x} value={String(x)}>{TFN[x] || x} inversion</option>)}</select>
+          <select value={fs.sweep} onChange={(e) => { setFs({ ...fs, sweep: e.target.value }); setShown(12); }}>
+            <option value="all">All sweeps</option>{evOpts.sweep.map((x) => <option key={x} value={x}>{x}</option>)}</select>
+        </div>}
+        <span className="muted small">{trades.length} trades · {trades.length ? `${(trades.filter((t) => t.r > 0).length / trades.length * 100).toFixed(0)}% wins · ${(trades.reduce((a, t) => a + t.r, 0) / trades.length).toFixed(3)}R avg` : "—"} · newest first</span></header>
+        <div className="trade-grid shots">{trades.slice(0, shown).map((t, i) => <ShotCard key={`${t.symbol}${t.t_entry}`} id={id} t={t} onOpen={() => setOpen(i)} />)}</div>
+        {shown < trades.length && <button className="ghost-btn center-btn" onClick={() => setShown(shown + 12)}>Show more</button>}
       </section>
-      <section className="card report"><header className="card-head"><span>08 · Settings used</span></header>
+      <section className="card report"><header className="card-head"><span>09 · Settings used</span></header>
         <div className="chips">{Object.entries(r.params).map(([k, v]) => <span key={k} className="chip-btn static">{meta?.strategies[s.strategy]?.params[k]?.label || k}: <b>{String(v)}</b></span>)}</div>
         <p className="footnote">Disclosure: hypothetical, simulated results have inherent limitations — they are not actual trading, may under- or over-compensate for market factors such as liquidity and slippage, and are designed with the benefit of hindsight. Fills are simulated on {r.tf.toUpperCase()} candles; a candle touching both stop and target is counted as a stop.</p>
       </section>
-      {open !== null && trades[open] && <TradeModal trades={trades} i={open} tf={r.tf} digits={digits} onNav={setOpen} onClose={() => setOpen(null)} />}
+      {open !== null && trades[open] && <TradeModal id={id} trades={trades} i={open} digits={digits} onNav={setOpen} onClose={() => setOpen(null)} />}
     </Page>
   );
 }

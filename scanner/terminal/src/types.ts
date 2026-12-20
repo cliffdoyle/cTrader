@@ -96,9 +96,28 @@ export type BtStats = {
   avg_hold_h: number; best_month_pct: number | null; worst_month_pct: number | null; positive_months: number; months: number;
   from: number | null; to: number | null; elapsed_ms?: number; bars?: number;
 };
+export type TradeEvidence = {
+  window: "asian" | "ny"; ws: number; we: number; bias_t: number; stop: string; target: string; liq_t: number | null;
+  zone: { tf: string; lo: number; hi: number; formed: number; tap_t: number } | null;
+  sweep: { kind: string; side: "high" | "low"; level: number; t: number } | null;
+  leg: { t0: number; p0: number; t1: number; p1: number };
+  gap: { tf_secs: number; lo: number; hi: number; t0: number; t1: number };
+  inv: { tf_secs: number; t0: number; t1: number };
+};
+export type LabStats = { n: number; avg: number | null; win: number | null; total: number };
+export type LabResult = {
+  periods: { tune: string; validate: string; lock: string };
+  baseline: { tune: LabStats; validate: LabStats; lock: { n: number } };
+  features: { name: string; numeric: boolean; spread: number; buckets: { label: string; tune: LabStats; validate: LabStats; lock_n: number; idx: number[] }[] }[];
+  rules: { rule: string; feature: string; tune: LabStats; validate: LabStats; t: number; kept: number; holds: boolean }[];
+  trades: number; note: string;
+};
 export type BtTrade = {
   symbol: string; dir: "long" | "short"; t_setup: number; t_entry: number; t_exit: number; entry: number; stop: number; target: number;
   exit: number; r: number; outcome: string; range_low: number; range_high: number; fvg: [number, number] | null;
+  ev?: TradeEvidence;
+  /** position in result.trades (the screenshot API's index) */
+  idx?: number;
 };
 export type BtMonteCarlo = {
   runs: number; dd_actual_pct: number; dd_pct: number[]; p_dd_over_20: number; p_dd_over_30: number; dd_hist: [number, number][];

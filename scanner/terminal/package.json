@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "wasm": "cargo build --manifest-path ../chart/Cargo.toml --release --target wasm32-unknown-unknown --lib --no-default-features --features wasm && node -e \"require('fs').copyFileSync('../chart/target/wasm32-unknown-unknown/release/nova_chart.wasm','src/chart/nova/nova_chart.wasm')\"",
     "typecheck": "tsc -b"
   },
   "dependencies": {

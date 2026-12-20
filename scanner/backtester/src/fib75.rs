@@ -119,6 +119,7 @@ fn run_long(bars: &[Bar], p: &Params, spread: f64, cost: f64, symbol: &str, shor
             fvg: pos.o.fvg.map(|z| if short { [px(z[1]), px(z[0])] } else { z }),
             i_entry: pos.i_entry,
             i_exit: i,
+            ev: None,
         });
     };
 

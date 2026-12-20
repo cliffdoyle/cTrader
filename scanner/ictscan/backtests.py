@@ -230,6 +230,21 @@ STRATEGIES = {
             "zone_age_days": {"label": "FVG max age (days)", "type": "number", "default": 20, "min": 1, "max": 365, "step": 1,
                               "help": "A gap first touched later than this many days after it formed no longer counts — "
                                       "very old gaps rarely matter."},
+            "tap_max_h": {"label": "Tap at most (h) before entry", "type": "number", "default": 0, "min": 0, "max": 24, "step": 0.25,
+                          "help": "The level tap must be this recent when the trigger fires (0 = off). Lab finding "
+                                  "(NAS100): taps under ~1.25 h before the entry did clearly better in both periods."},
+            "zone_max_atr": {"label": "Entry max beyond zone (×ATR 1H)", "type": "number", "default": 0, "min": 0, "max": 10, "step": 0.1,
+                             "help": "Skip the trade if the entry is more than this many 1H ATRs away from the tapped FVG "
+                                     "on the side price came from — the level no longer explains the reaction (0 = off)."},
+            "min_vol_ratio": {"label": "Min daily volatility (× normal)", "type": "number", "default": 0, "min": 0, "max": 3, "step": 0.05,
+                              "help": "Trade only when the daily ATR is at least this × its 100-day median (1.0 = a normal "
+                                      "day). Quiet days rarely reach the 1H liquidity target (0 = off)."},
+            "zone_min_atr": {"label": "Min HTF FVG size (× its ATR)", "type": "number", "default": 0, "min": 0, "max": 2, "step": 0.05,
+                             "help": "Ignore higher-timeframe gaps smaller than this × that timeframe's ATR — e.g. 0.25 drops a "
+                                     "2-point 4H 'FVG' when 4H candles are ~150 points (0 = every gap counts)."},
+            "zone_hold": {"label": "Zone must hold", "type": "bool", "default": False,
+                          "help": "Skip the trade if a 5m candle closed through the far side of the tapped FVG between the "
+                                  "tap and the entry — the zone failed (it is acting as an inverse FVG against us)."},
             "sweep_asian": {"label": "Sweep: Asian high/low", "type": "bool", "default": True,
                             "help": "The 20:00–00:00 range of the current trading day (usable in the NY window)."},
             "sweep_pd": {"label": "Sweep: previous day high/low", "type": "bool", "default": True,

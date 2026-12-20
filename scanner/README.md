@@ -108,6 +108,38 @@ the app into `ictscan/web/terminal/`, which FastAPI serves at `/app/` (commit th
   and converts the quote currency to USD with live quotes. Portfolio, Backtests, Live trades, Journal and Alerts pages are
   placeholders for the next phase.
 
+## Nova chart (`chart/`, Rust, 2026-12-20 — phase 0)
+One renderer for the browser chart and the server-side backtest screenshots (plan: session plan.md). Crate
+`nova-chart`: `chart.rs` (bars, viewport = bar spacing + right offset, auto price scale, New York trading-day time axis
+— 17:00 NY day break, labels ranked year/month/day/12h/4h/1h/30m/15m/5m, no overlaps —, candles, grid, last-price label,
+legend), `text.rs` (fontdue, embedded Inter subset — OFL, `assets/`), `scale.rs`, `time.rs`, `theme.rs` (cream/dark).
+Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's generic fill cost ~10 µs per call).
+- Browser: `npm run wasm` (in `terminal/`) builds `--target wasm32-unknown-unknown --features wasm` (plain C-ABI
+  exports in `wasm_api.rs`, no wasm-bindgen; 324 KB, 138 KB gzip) into `terminal/src/chart/nova/nova_chart.wasm`;
+  `novaChart.ts` blits frames into a canvas, the crosshair is a cheap overlay canvas. Test page `#/chart-lab`.
+- Server: `nova-shot < request.json > chart.png` (Docker stage `chart` → `/app/bin/nova-shot`, `ICTSCAN_SHOT_BIN`);
+  `nova-shot --bench` for timings.
+- Measured: 3200×1800 (Retina) frame 7.8 ms native / ≈ 8 ms WebAssembly steady state (1500×900 in the browser:
+  ~2 ms + 0.5 ms blit); PNG (fast compression) 14 ms; a 1m screenshot on the droplet 39 ms end to end.
+  Tests: `cargo test --release` in `chart/` (calendar/NY offsets, ticks/formatting, pan/zoom anchor, time-axis ranks).
+- **Backtest screenshots (phase 4-lite, 2026-12-20).** The IFVG engine attaches `ev` (evidence) to every trade:
+  window, bias candle, tapped HTF FVG (tf, range, formed, tap), swept level (kind, side, price, time), leg (start →
+  extreme), watched gap (tf, range, times), inversion candle, 1H target swing. `Chart.overlays` (band, rect, hline with
+  label/axis tag, line, marker) + `show_last`/`title`; `nova-shot` composes several panels under a header.
+  `ictscan/shots.py` builds the request: 1H/4H context + execution panel (the timeframe steps up for long trades;
+  then a zoomed 1m/5m "setup" panel is added → 3 panels). `GET /api/v2/backtests/{id}/shot?i=&size=full|thumb&dark=`
+  renders on demand (droplet: thumb ≈ 0.2 s, full 0.35–1.1 s), `Cache-Control: immutable`, nothing stored on disk.
+  The Backtest report's trade section is a screenshot gallery (filters: result, session, trigger timeframe, sweep)
+  and the trade window shows the full screenshot (← → keys). Older jobs have no `ev` — re-run them to get the
+  annotations (they still get a position-only screenshot).
+- **Strategy lab (phase 5, 2026-12-20).** `ictscan/lab.py` measures each IFVG trade (~25 measurements: sweep kind,
+  tap → entry time, entry distance from the zone in ATR, daily volatility vs normal, leg/gap/stop sizes …) and splits
+  them into groups per period: tune 2020–23 (rules are searched here), validate 2024–25 (only checked), 2026 locked
+  (counted, never shown). `GET /api/v2/backtests/{id}/lab`, report section 07; clicking a group filters the gallery.
+  Rules worth testing become engine params (`tap_max_h`, `zone_max_atr`, `min_vol_ratio`) — filtering trades after
+  the fact is not the same as an engine rule (daily trade/loss limits change which trades happen). Always also check
+  the average without the 5 best trades: the first NAS100 results were carried by a few untradeable tiny-stop runners.
+
 ## Symbols and grades
 Scans NAS100, US30, US500 (S&P 500 CFD), EURUSD, GBPUSD, AUDUSD, USDCAD, USDJPY, XAUUSD and GBPJPY (`SYMBOLS` in
 `config.py`; add the digits in `web/static/common.js` and a cost in `backtest.py` when adding one). Every setup gets a

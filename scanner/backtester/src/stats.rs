@@ -253,7 +253,7 @@ mod tests {
 
     fn tr(r: f64, t: i64) -> Trade {
         Trade { symbol: "X".into(), dir: "long".into(), t_setup: t, t_entry: t, t_exit: t + 3600, entry: 0.0, stop: 0.0, target: 0.0,
-                exit: 0.0, r, outcome: String::new(), range_low: 0.0, range_high: 0.0, fvg: None, i_entry: 0, i_exit: 0 }
+                exit: 0.0, r, outcome: String::new(), range_low: 0.0, range_high: 0.0, fvg: None, i_entry: 0, i_exit: 0, ev: None }
     }
 
     #[test]

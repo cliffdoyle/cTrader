@@ -1,0 +1,31 @@
+[package]
+name = "nova-chart"
+version = "0.1.0"
+edition = "2021"
+description = "Nova Terminal chart renderer: one Rust codebase for the browser (WebAssembly) and server PNG screenshots"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "nova-shot"
+path = "src/bin/nova-shot.rs"
+required-features = ["native"]
+
+[features]
+default = ["native"]
+native = ["dep:serde", "dep:serde_json", "dep:png"]
+wasm = []
+
+[dependencies]
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+fontdue = "0.9"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+png = { version = "0.17", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

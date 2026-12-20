@@ -24,6 +24,11 @@ pub struct Params {
     pub levels: String,      // "all" (1H+4H+D1 FVGs) | "h4d1" | "d1" | "none"
     pub zone_age_days: f64,  // an FVG first touched later than this after it formed does not count
     pub tap_since: String,   // "day" (tap since 17:00 NY) | "window"
+    pub tap_max_h: f64,      // the tap must be at most this many hours before the entry (0 = off)
+    pub zone_max_atr: f64,   // entry at most this many 1H ATRs beyond the tapped zone, on the side it was approached from (0 = off)
+    pub min_vol_ratio: f64,  // daily ATR(14) at the bias candle ≥ this × its 100-day median (0 = off)
+    pub zone_min_atr: f64,   // the HTF FVG must be at least this × that timeframe's ATR(14) wide (0 = off)
+    pub zone_hold: bool,     // no 5m close beyond the zone's far side between the tap and the entry
     pub sweep_asian: bool,
     pub sweep_pd: bool,
     pub sweep_ny: bool,
@@ -52,7 +57,7 @@ impl Default for Params {
     fn default() -> Self {
         Params {
             windows: "both".into(), bias: "daily".into(), bias_body: 0.3, levels: "all".into(), zone_age_days: 20.0,
-            tap_since: "day".into(), sweep_asian: true, sweep_pd: true, sweep_ny: true, sweep_eq: true,
+            tap_since: "day".into(), tap_max_h: 0.0, zone_max_atr: 0.0, min_vol_ratio: 0.0, zone_min_atr: 0.0, zone_hold: false, sweep_asian: true, sweep_pd: true, sweep_ny: true, sweep_eq: true,
             sweep_side: "any".into(), eq_tol_atr: 0.1, eq_lookback_h: 48, trigger_tf: "m5".into(), leg_hours: 3.0,
             stop: "inversion".into(), min_stop_atr: 0.0, target: "liquidity".into(), min_rr: 1.5, tp_on: "body".into(),
             liq_lookback_h: 240, max_trades_day: 2, max_losses_day: 2, stop_after_win: true, news: true, news_block_min: 30,
@@ -80,19 +85,22 @@ struct Tap {
     t: i64,
     lo: f64,
     hi: f64,
+    tf: &'static str,
+    formed: i64,
 }
 
 /// First touch of every bullish FVG on `htf` (within `max_age` seconds of forming), oldest first.
-fn taps(htf: &[Bar], m5: &[Bar], m5_lo: &RangeMin, max_age: i64, out: &mut Vec<Tap>) {
+fn taps(htf: &[Bar], tf: &'static str, m5: &[Bar], m5_lo: &RangeMin, max_age: i64, min_atr: f64, out: &mut Vec<Tap>) {
+    let atr = if min_atr > 0.0 { atr_py(htf, 14) } else { Vec::new() };
     for k in 2..htf.len() {
         let (c1, c3) = (htf[k - 2], htf[k]);
-        if c1.h >= c3.l {
+        if c1.h >= c3.l || (min_atr > 0.0 && c3.l - c1.h < min_atr * atr[k]) {
             continue;
         }
         let formed = c3.e;
         let (i, n) = (bisect_left_t(m5, formed), bisect_left_t(m5, formed + max_age));
         if let Some(j) = m5_lo.first_at_or_below(i, n, c3.l) {
-            out.push(Tap { t: m5[j].t, lo: c1.h, hi: c3.l });
+            out.push(Tap { t: m5[j].t, lo: c1.h, hi: c3.l, tf, formed });
         }
     }
 }
@@ -101,6 +109,7 @@ struct Gap {
     top: f64,
     bottom: f64,
     c3: usize,
+    st: usize, // the leg's start (its highest candle)
 }
 
 /// Newest bearish FVG of the leg ending at `li` (leg start = highest high in the `leg_n` candles before the low).
@@ -112,7 +121,7 @@ fn leg_gap(tb: &[Bar], li: usize, leg_n: usize) -> Option<Gap> {
             st = x;
         }
     }
-    (st..li.saturating_sub(1)).rev().find(|&a| tb[a].l > tb[a + 2].h).map(|a| Gap { top: tb[a].l, bottom: tb[a + 2].h, c3: a + 2 })
+    (st..li.saturating_sub(1)).rev().find(|&a| tb[a].l > tb[a + 2].h).map(|a| Gap { top: tb[a].l, bottom: tb[a + 2].h, c3: a + 2, st })
 }
 
 struct Cand {
@@ -120,14 +129,19 @@ struct Cand {
     t_exit: i64,
     i_entry: usize,
     i_exit: usize,
-    t_sweep: i64,
     entry: f64,
     stop: f64,
     tp: f64,
     r: f64,
-    gap: (f64, f64),
-    zone: (f64, f64),
     long: bool,
+    // evidence (this side's orientation; converted to real prices in `run`)
+    trig: Trig,
+    tap: Tap,
+    window: &'static str,
+    ws: i64,
+    we: i64,
+    bias_t: i64,
+    liq_t: Option<i64>,
 }
 
 struct Side<'a> {
@@ -140,6 +154,7 @@ struct Side<'a> {
     tb_secs: i64,
     m5_lo: RangeMin,
     m5_hi: RangeMin, // −high
+    m5_close: RangeMin,
     m15_hi: RangeMin,
     m15_lo: RangeMin,
     m15_atr: Vec<f64>,
@@ -147,6 +162,8 @@ struct Side<'a> {
     m5_atr: Vec<f64>,
     h1_highs: Vec<Swing>,
     h1_rmax: RangeMin,
+    h1_atr: Vec<f64>,
+    d1_vol: Vec<f64>, // daily ATR ÷ its 100-day median, per daily candle
     taps: Vec<Tap>,
 }
 
@@ -163,24 +180,26 @@ impl Side<'_> {
         (ia < ib).then(|| (self.max_high(ia, ib), self.min_low(ia, ib), ib))
     }
 
-    /// Lowest still-intact marked high and highest still-intact marked low at the window start `ws`.
-    fn levels(&self, p: &Params, local_day: i64, ny: bool, ws: i64, ws_i: usize, k_d1: usize) -> (f64, f64) {
-        let (mut hmin, mut lmax) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut add = |hi: f64, lo: f64, from: usize| {
-            if self.max_high(from, ws_i) < hi {
-                hmin = hmin.min(hi);
+    /// Lowest still-intact marked high and highest still-intact marked low at the window start `ws`, with their kinds.
+    fn levels(&self, p: &Params, local_day: i64, ny: bool, ws: i64, ws_i: usize, k_d1: usize) -> Levels {
+        let mut lv = Levels { hmin: f64::INFINITY, hkind: "", lmax: f64::NEG_INFINITY, lkind: "", allow_high: p.sweep_side != "opposite" };
+        let mut add = |hi: f64, lo: f64, from: usize, kind: &'static str| {
+            if self.max_high(from, ws_i) < hi && hi < lv.hmin {
+                lv.hmin = hi;
+                lv.hkind = kind;
             }
-            if self.min_low(from, ws_i) > lo {
-                lmax = lmax.max(lo);
+            if self.min_low(from, ws_i) > lo && lo > lv.lmax {
+                lv.lmax = lo;
+                lv.lkind = kind;
             }
         };
         if p.sweep_pd {
             let d = self.d1[k_d1];
-            add(d.h, d.l, bisect_left_t(self.m5, d.e));
+            add(d.h, d.l, bisect_left_t(self.m5, d.e), "previous day");
         }
         if p.sweep_asian && ny {
             if let Some((h, l, end)) = self.range(ny_to_utc(local_day - DAY + 20 * H), ny_to_utc(local_day)) {
-                add(h, l, end);
+                add(h, l, end, "Asian session");
             }
         }
         if p.sweep_ny {
@@ -191,7 +210,7 @@ impl Side<'_> {
                     continue;
                 }
                 if let Some((h, l, end)) = self.range(a, b) {
-                    add(h, l, end);
+                    add(h, l, end, "prior NY session");
                     break;
                 }
             }
@@ -214,34 +233,37 @@ impl Side<'_> {
                             if b.i > a.i + 1 && -self.m15_hi.q(a.i as isize + 1, b.i as isize - 1) > lvl {
                                 continue;
                             }
-                            if self.max_high(from, ws_i) < lvl {
-                                hmin = hmin.min(lvl);
+                            if self.max_high(from, ws_i) < lvl && lvl < lv.hmin {
+                                lv.hmin = lvl;
+                                lv.hkind = "equal";
                             }
                         } else {
                             let lvl = a.price.min(b.price);
                             if b.i > a.i + 1 && self.m15_lo.q(a.i as isize + 1, b.i as isize - 1) < lvl {
                                 continue;
                             }
-                            if self.min_low(from, ws_i) > lvl {
-                                lmax = lmax.max(lvl);
+                            if self.min_low(from, ws_i) > lvl && lvl > lv.lmax {
+                                lv.lmax = lvl;
+                                lv.lkind = "equal";
                             }
                         }
                     }
                 }
             }
         }
-        (hmin, lmax)
+        lv
     }
 
-    /// Nearest untaken 1H swing high above `entry` that is at least `min_rr` × risk away (price on the body or wick).
-    fn liquidity(&self, p: &Params, entry: f64, risk: f64, t: i64) -> Option<f64> {
+    /// Nearest untaken 1H swing high above `entry` that is at least `min_rr` × risk away (price on the body or wick),
+    /// with the swing candle's open time.
+    fn liquidity(&self, p: &Params, entry: f64, risk: f64, t: i64) -> Option<(f64, i64)> {
         let last = bisect_right_e(self.h1, t) as isize - 1;
         if last < 0 {
             return None;
         }
         // the part of the current hour already traded (between the last closed 1H candle and t)
         let live_hi = self.max_high(bisect_left_t(self.m5, self.h1[last as usize].e), bisect_left_t(self.m5, t));
-        let mut best: Option<f64> = None;
+        let mut best: Option<(f64, i64)> = None;
         for sw in &self.h1_highs {
             if sw.conf as isize > last || (sw.i + p.liq_lookback_h) < last as usize || sw.price <= entry {
                 continue;
@@ -254,55 +276,87 @@ impl Side<'_> {
             if tp - entry < p.min_rr * risk - 1e-12 {
                 continue;
             }
-            if best.map_or(true, |b| tp < b) {
-                best = Some(tp);
+            if best.map_or(true, |b| tp < b.0) {
+                best = Some((tp, c.t));
             }
         }
         best
     }
 }
 
-/// A trigger found by a scan: the inversion close at `t`, before the news / level / target checks.
+/// A trigger found by a scan: the inversion close at `t`, before the news / level / target checks, with the evidence
+/// needed to draw it (all in this side's orientation).
+#[derive(Clone)]
 struct Trig {
     t: i64,
+    t_open: i64,
+    tf: i64, // the trigger candle's (and the watched gap's) timeframe in seconds
     close: f64,
     bar_low: f64,
     leg_low: f64,
+    leg_t1: i64, // when the leg made that low
+    leg_t0: i64, // the leg's start (its highest candle)
+    leg_p0: f64,
     gap: (f64, f64),
-    t_sweep: i64,
+    gap_t0: i64, // the gap's first candle opens …
+    gap_t1: i64, // … and its third candle closes
+    sweep: Swept,
 }
 
-/// Marked levels for a window: (lowest intact high, highest intact low, highs may be swept); None = no sweep needed.
-type Sweep = Option<(f64, f64, bool)>;
+/// Marked levels intact at a window's start: the lowest high and the highest low, with what they are.
+#[derive(Clone, Copy)]
+struct Levels {
+    hmin: f64,
+    hkind: &'static str,
+    lmax: f64,
+    lkind: &'static str,
+    allow_high: bool,
+}
 
-fn swept_by(b: &Bar, sw: &Sweep) -> bool {
-    match sw {
-        None => true,
-        Some((hmin, lmax, allow_high)) => (*allow_high && b.h > *hmin) || b.l < *lmax,
+/// The level a sweep took: kind ("previous day", "Asian session", "prior NY session", "equal"; "" = no sweep rule).
+#[derive(Clone, Copy)]
+struct Swept {
+    level: f64,
+    kind: &'static str,
+    high: bool,
+    t: i64,
+}
+
+fn swept_by(b: &Bar, lv: &Option<Levels>) -> Option<Swept> {
+    match lv {
+        None => Some(Swept { level: f64::NAN, kind: "", high: false, t: b.e }),
+        Some(l) if l.allow_high && b.h > l.hmin => Some(Swept { level: l.hmin, kind: l.hkind, high: true, t: b.e }),
+        Some(l) if b.l < l.lmax => Some(Swept { level: l.lmax, kind: l.lkind, high: false, t: b.e }),
+        _ => None,
     }
 }
 
 /// Single-timeframe trigger (5m or 15m): from the sweep on, the leg's newest bearish FVG; a close above it fires.
-fn scan_tf(tb: &[Bar], jb0: usize, we: i64, sw: &Sweep, leg_n: usize, out: &mut Vec<Trig>) {
-    let mut swept: Option<usize> = None;
-    let (mut low, mut gap): (f64, Option<Gap>) = (f64::INFINITY, None);
+fn scan_tf(tb: &[Bar], tb_secs: i64, jb0: usize, we: i64, lv: &Option<Levels>, leg_n: usize, out: &mut Vec<Trig>) {
+    let mut swept: Option<Swept> = None;
+    let (mut low, mut li, mut gap): (f64, usize, Option<Gap>) = (f64::INFINITY, 0, None);
     let mut j = jb0;
     while j < tb.len() && tb[j].e <= we {
         let b = tb[j];
         if swept.is_none() {
-            if !swept_by(&b, sw) {
+            swept = swept_by(&b, lv);
+            if swept.is_none() {
                 j += 1;
                 continue;
             }
-            swept = Some(j);
         }
         if b.l <= low {
             low = b.l;
+            li = j;
             gap = leg_gap(tb, j, leg_n);
         }
         if matches!(&gap, Some(g) if j > g.c3 && b.c > g.top) {
             let g = gap.take().unwrap();
-            out.push(Trig { t: b.e, close: b.c, bar_low: b.l, leg_low: low, gap: (g.bottom, g.top), t_sweep: tb[swept.unwrap()].e });
+            out.push(Trig {
+                t: b.e, t_open: b.t, tf: tb_secs, close: b.c, bar_low: b.l, leg_low: low, leg_t1: tb[li].t,
+                leg_t0: tb[g.st].t, leg_p0: tb[g.st].h, gap: (g.bottom, g.top), gap_t0: tb[g.c3 - 2].t, gap_t1: tb[g.c3].e,
+                sweep: swept.unwrap(),
+            });
             low = f64::INFINITY; // the next trigger needs a fresh leg
         }
         j += 1;
@@ -312,16 +366,18 @@ fn scan_tf(tb: &[Bar], jb0: usize, we: i64, sw: &Sweep, leg_n: usize, out: &mut 
 /// "Highest FVG" trigger: during the leg into the level, the highest of 5m/4m/3m/2m/1m that has a bearish FVG in the leg
 /// is watched; a close of THAT timeframe above its newest gap fires. Only closed candles are used (no look-ahead).
 /// `m1` = the window's 1m candles plus look-back, already in this side's orientation; `m5w` = its 5m candles.
-fn scan_multi(m1: &[Bar], m5w: &[Bar], ws: i64, we: i64, sw: &Sweep, leg_secs: i64, out: &mut Vec<Trig>) {
+fn scan_multi(m1: &[Bar], m5w: &[Bar], ws: i64, we: i64, lv: &Option<Levels>, leg_secs: i64, out: &mut Vec<Trig>) {
     if m1.len() < 3 {
         return;
     }
+    const SECS: [i64; 5] = [300, 240, 180, 120, 60];
     let (a4, a3, a2) = (aggregate(m1, 240), aggregate(m1, 180), aggregate(m1, 120));
     let series: [&[Bar]; 5] = [m5w, &a4, &a3, &a2, m1];
     let mut closed = [0usize; 5];
-    let mut swept: Option<i64> = None;
+    let mut swept: Option<Swept> = None;
     let (mut low, mut t_low) = (f64::INFINITY, 0i64);
-    let mut watched: Option<(usize, f64, f64, usize)> = None; // (timeframe, gap top, gap bottom, gap's 3rd candle)
+    // (timeframe, gap top, gap bottom, gap's 3rd candle, leg start in m1)
+    let mut watched: Option<(usize, f64, f64, usize, usize)> = None;
     for j in bisect_left_t(m1, ws)..m1.len() {
         let b = m1[j];
         if b.e > we {
@@ -336,10 +392,10 @@ fn scan_multi(m1: &[Bar], m5w: &[Bar], ws: i64, we: i64, sw: &Sweep, leg_secs: i
             }
         }
         if swept.is_none() {
-            if !swept_by(&b, sw) {
+            swept = swept_by(&b, lv);
+            if swept.is_none() {
                 continue;
             }
-            swept = Some(t);
         }
         let mut recompute = closed_now.iter().any(|&x| x);
         if b.l <= low {
@@ -368,16 +424,19 @@ fn scan_multi(m1: &[Bar], m5w: &[Bar], ws: i64, we: i64, sw: &Sweep, leg_secs: i
                     continue;
                 }
                 if let Some(a) = (ia..=ic - 2).rev().find(|&a| s[a].l > s[a + 2].h) {
-                    watched = Some((k, s[a].l, s[a + 2].h, a + 2));
+                    watched = Some((k, s[a].l, s[a + 2].h, a + 2, st));
                     break;
                 }
             }
         }
-        if let Some((k, top, bottom, c3)) = watched {
+        if let Some((k, top, bottom, c3, st)) = watched {
             let idx = closed[k].wrapping_sub(1);
             if closed_now[k] && idx > c3 && series[k][idx].c > top {
-                let cb = series[k][idx];
-                out.push(Trig { t, close: cb.c, bar_low: cb.l, leg_low: low, gap: (bottom, top), t_sweep: swept.unwrap() });
+                let (cb, s) = (series[k][idx], series[k]);
+                out.push(Trig {
+                    t, t_open: cb.t, tf: SECS[k], close: cb.c, bar_low: cb.l, leg_low: low, leg_t1: t_low, leg_t0: m1[st].t,
+                    leg_p0: m1[st].h, gap: (bottom, top), gap_t0: s[c3 - 2].t, gap_t1: s[c3].e, sweep: swept.unwrap(),
+                });
                 low = f64::INFINITY;
                 watched = None;
             }
@@ -426,13 +485,11 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                     continue;
                 }
             }
+            if p.min_vol_ratio > 0.0 && s.d1_vol[k] < p.min_vol_ratio {
+                continue;
+            }
             // 3. marked levels intact at the window start, then 4. the trigger scan
-            let sw: Sweep = if p.sweep_asian || p.sweep_pd || p.sweep_ny || p.sweep_eq {
-                let (hmin, lmax) = s.levels(p, local_day, ny, ws, ws_i, k);
-                Some((hmin, lmax, p.sweep_side != "opposite"))
-            } else {
-                None
-            };
+            let lv = (p.sweep_asian || p.sweep_pd || p.sweep_ny || p.sweep_eq).then(|| s.levels(p, local_day, ny, ws, ws_i, k));
             trigs.clear();
             let m1w: Vec<Bar> = if multi {
                 let w = &s.m1[bisect_left_t(s.m1, ws - leg_secs)..bisect_left_t(s.m1, we)];
@@ -442,9 +499,9 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
             };
             if multi {
                 let m5w = &m5[bisect_left_t(m5, ws - leg_secs)..bisect_left_t(m5, we)];
-                scan_multi(&m1w, m5w, ws, we, &sw, leg_secs, &mut trigs);
+                scan_multi(&m1w, m5w, ws, we, &lv, leg_secs, &mut trigs);
             } else {
-                scan_tf(tb, jb0, we, &sw, leg_n, &mut trigs);
+                scan_tf(tb, s.tb_secs, jb0, we, &lv, leg_n, &mut trigs);
             }
             let since = if p.tap_since == "window" { ws } else { ds };
             let mult = if ny { 1.0 } else { p.asian_cost_mult };
@@ -455,13 +512,27 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                     continue;
                 }
                 let tap = if p.levels == "none" {
-                    Some(Tap { t: since, lo: f64::NAN, hi: f64::NAN })
+                    Some(Tap { t: since, lo: f64::NAN, hi: f64::NAN, tf: "", formed: 0 })
                 } else {
-                    let i = s.taps.partition_point(|x| x.t < since);
+                    let from = if p.tap_max_h > 0.0 { since.max(t - (p.tap_max_h * H as f64) as i64) } else { since };
+                    let i = s.taps.partition_point(|x| x.t < from);
                     s.taps[i..].iter().take_while(|x| x.t < t).last().copied()
                 };
                 let Some(tap) = tap else { continue };
+                if p.zone_hold && !tap.lo.is_nan() {
+                    let (a, b) = (bisect_left_t(m5, tap.t), bisect_right_e(m5, t));
+                    if s.m5_close.first_at_or_below(a, b, tap.lo - 1e-9).is_some() {
+                        continue; // a 5m candle closed through the zone before the entry: it failed
+                    }
+                }
                 let entry = tr.close;
+                if p.zone_max_atr > 0.0 && !tap.hi.is_nan() {
+                    let k1 = bisect_right_e(s.h1, t);
+                    let atr = if k1 > 0 { s.h1_atr[k1 - 1] } else { 0.0 };
+                    if atr > 0.0 && (entry - tap.hi) / atr > p.zone_max_atr {
+                        continue; // price came back far above the zone it supposedly reacted from
+                    }
+                }
                 let i5 = bisect_left_t(m5, t); // first 5m candle starting at/after the entry
                 if i5 == 0 || i5 >= m5.len() {
                     continue;
@@ -472,11 +543,11 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                 if risk <= 0.0 {
                     continue;
                 }
-                let tp = if p.target == "fixed" {
-                    entry + p.min_rr * risk
+                let (tp, liq_t) = if p.target == "fixed" {
+                    (entry + p.min_rr * risk, None)
                 } else {
                     match s.liquidity(p, entry, risk, t) {
-                        Some(x) => x,
+                        Some((x, ts)) => (x, Some(ts)),
                         None => continue,
                     }
                 };
@@ -496,13 +567,51 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                     }
                 };
                 out.push(Cand {
-                    t_entry: t, t_exit, i_entry: i5 - 1, i_exit: k_exit, t_sweep: tr.t_sweep,
-                    entry, stop, tp, r, gap: tr.gap, zone: (tap.lo, tap.hi), long,
+                    t_entry: t, t_exit, i_entry: i5 - 1, i_exit: k_exit, entry, stop, tp, r, long, trig: tr.clone(), tap,
+                    window: if ny { "ny" } else { "asian" }, ws, we, bias_t: s.d1[k].t, liq_t,
                 });
             }
         }
     }
 }
+
+/// The evidence of one trade in real prices: what the chart screenshots draw and the strategy lab analyses.
+fn evidence(c: &Cand, p: &Params) -> serde_json::Value {
+    let sg = if c.long { 1.0 } else { -1.0 };
+    // a (low, high) pair on this side's prices → real (low, high)
+    let span = |lo: f64, hi: f64| if c.long { (lo, hi) } else { (-hi, -lo) };
+    let tr = &c.trig;
+    let (glo, ghi) = span(tr.gap.0, tr.gap.1);
+    let zone = (!c.tap.lo.is_nan()).then(|| {
+        let (lo, hi) = span(c.tap.lo, c.tap.hi);
+        serde_json::json!({"tf": c.tap.tf, "lo": lo, "hi": hi, "formed": c.tap.formed, "tap_t": c.tap.t})
+    });
+    let sweep = (!tr.sweep.kind.is_empty()).then(|| {
+        let high = tr.sweep.high == c.long; // a mirrored "high" is a real low
+        serde_json::json!({"kind": tr.sweep.kind, "side": if high { "high" } else { "low" }, "level": tr.sweep.level * sg, "t": tr.sweep.t})
+    });
+    serde_json::json!({
+        "window": c.window, "ws": c.ws, "we": c.we, "bias_t": c.bias_t, "zone": zone, "sweep": sweep,
+        "leg": {"t0": tr.leg_t0, "p0": tr.leg_p0 * sg, "t1": tr.leg_t1, "p1": tr.leg_low * sg},
+        "gap": {"tf_secs": tr.tf, "lo": glo, "hi": ghi, "t0": tr.gap_t0, "t1": tr.gap_t1},
+        "inv": {"tf_secs": tr.tf, "t0": tr.t_open, "t1": tr.t},
+        "liq_t": c.liq_t, "stop": p.stop, "target": p.target,
+    })
+}
+
+/// Daily ATR(14) divided by the median of its last `n` values (1.0 = a normal day for that market).
+fn vol_ratio(d1: &[Bar], n: usize) -> Vec<f64> {
+    let atr = atr_py(d1, 14);
+    (0..atr.len())
+        .map(|i| {
+            let mut w: Vec<f64> = atr[i.saturating_sub(n)..=i].to_vec();
+            w.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let m = w[w.len() / 2];
+            if m > 0.0 { atr[i] / m } else { 1.0 }
+        })
+        .collect()
+}
+
 /// All playbook trades for one market. `events` = news release times (unix, UTC).
 #[allow(clippy::too_many_arguments)]
 pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Params, spread: f64, cost: f64, symbol: &str, events: &[i64]) -> Vec<Trade> {
@@ -516,14 +625,14 @@ pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Param
         let m5_lo = RangeMin::new(m5s.iter().map(|b| b.l).collect());
         let max_age = (p.zone_age_days * DAY as f64) as i64;
         let mut tp_list = Vec::new();
-        let tfs: &[&[Bar]] = match p.levels.as_str() {
-            "h4d1" => &[&h4s, &d1s],
-            "d1" => &[&d1s],
+        let tfs: &[(&'static str, &[Bar])] = match p.levels.as_str() {
+            "h4d1" => &[("h4", &h4s), ("d1", &d1s)],
+            "d1" => &[("d1", &d1s)],
             "none" => &[],
-            _ => &[&h1s, &h4s, &d1s],
+            _ => &[("h1", &h1s), ("h4", &h4s), ("d1", &d1s)],
         };
-        for htf in tfs {
-            taps(htf, &m5s, &m5_lo, max_age, &mut tp_list);
+        for (name, htf) in tfs {
+            taps(htf, name, &m5s, &m5_lo, max_age, p.zone_min_atr, &mut tp_list);
         }
         tp_list.sort_by_key(|x| x.t);
         let tb_secs = if p.trigger_tf == "m15" { 900 } else { 300 };
@@ -536,6 +645,7 @@ pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Param
             tb: if tb_secs == 900 { &m15s } else { &m5s },
             tb_secs,
             m5_hi: RangeMin::new(m5s.iter().map(|b| -b.h).collect()),
+            m5_close: RangeMin::new(if p.zone_hold { m5s.iter().map(|b| b.c).collect() } else { Vec::new() }),
             m5_lo,
             m15_hi: RangeMin::new(m15s.iter().map(|b| -b.h).collect()),
             m15_lo: RangeMin::new(m15s.iter().map(|b| b.l).collect()),
@@ -544,6 +654,8 @@ pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Param
             m5_atr: atr_py(&m5s, 14),
             h1_highs: swings(&h1s, p.swing_n).0,
             h1_rmax: RangeMin::new(h1s.iter().map(|b| -b.h).collect()),
+            h1_atr: atr_py(&h1s, 14),
+            d1_vol: vol_ratio(&d1s, 100),
             taps: tp_list,
         };
         side_candidates(&side, p, long, spread, cost, events, &mut cands);
@@ -567,12 +679,13 @@ pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Param
         if c.r > 0.0 { wins += 1 } else { losses += 1 }
         busy_until = c.t_exit;
         let sg = if c.long { 1.0 } else { -1.0 };
-        let fix = |(a, b): (f64, f64)| if c.long { [a, b] } else { [-b, -a] };
-        let zone = fix(c.zone);
+        let ev = evidence(&c, p);
+        let (gap, zone) = (&ev["gap"], &ev["zone"]);
+        let num = |v: &serde_json::Value| v.as_f64().unwrap_or(f64::NAN);
         out.push(Trade {
             symbol: symbol.to_string(),
             dir: if c.long { "long".into() } else { "short".into() },
-            t_setup: c.t_sweep,
+            t_setup: c.trig.sweep.t,
             t_entry: c.t_entry,
             t_exit: c.t_exit,
             entry: c.entry * sg,
@@ -581,11 +694,12 @@ pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Param
             exit: if c.r > 0.0 { c.tp * sg } else { c.stop * sg },
             r: c.r,
             outcome: if c.r > 0.0 { "target".into() } else { "stop".into() },
-            range_low: if zone[0].is_nan() { c.entry.min(c.stop * sg) } else { zone[0] },
-            range_high: if zone[1].is_nan() { c.entry.max(c.stop * sg) } else { zone[1] },
-            fvg: Some(fix(c.gap)),
+            range_low: if zone.is_null() { (c.entry * sg).min(c.stop * sg) } else { num(&zone["lo"]) },
+            range_high: if zone.is_null() { (c.entry * sg).max(c.stop * sg) } else { num(&zone["hi"]) },
+            fvg: Some([num(&gap["lo"]), num(&gap["hi"])]),
             i_entry: c.i_entry,
             i_exit: c.i_exit,
+            ev: Some(ev),
         });
     }
     out
@@ -633,5 +747,21 @@ mod tests {
         // the 1m chart had a gap whose top (108) the 7th minute's close (108.5) cleared — but the 2m gap is higher-timeframe,
         // so the entry waits for the 2m candle (6–8 min) to close
         assert_eq!((t.t, t.close, t.gap, t.leg_low, t.bar_low), (480, 108.5, (104.0, 108.0), 101.0, 101.5));
+    }
+
+    #[test]
+    fn tiny_htf_gaps_are_not_zones_when_a_minimum_size_is_set() {
+        // 4H candles: a 1.8-point gap (bars 15→17) after a quiet run whose ATR is ~10, then a 5m dip touches it
+        let mut h4: Vec<Bar> = (0..16).map(|i| bar(i * 14400, 14400, 100.0, 105.0, 95.0, 100.0)).collect();
+        h4.push(bar(16 * 14400, 14400, 100.0, 108.0, 99.0, 107.0));
+        h4.push(bar(17 * 14400, 14400, 107.0, 112.0, 106.8, 111.0)); // gap 105.0 → 106.8
+        let t5 = 18 * 14400;
+        let m5 = vec![bar(t5, 300, 111.0, 111.0, 106.0, 107.0)];
+        let lo = RangeMin::new(m5.iter().map(|b| b.l).collect());
+        let (mut all, mut big) = (Vec::new(), Vec::new());
+        taps(&h4, "h4", &m5, &lo, 20 * DAY, 0.0, &mut all);
+        taps(&h4, "h4", &m5, &lo, 20 * DAY, 0.25, &mut big);
+        assert_eq!(all.iter().map(|x| (x.lo, x.hi)).collect::<Vec<_>>(), vec![(105.0, 106.8)]);
+        assert!(big.is_empty()); // 1.8 < 0.25 × ATR(≈10)
     }
 }

@@ -250,6 +250,7 @@ pub fn run(d1: &[Bar], h4: &[Bar], m30: &[Bar], p: &Params, spread: f64, cost: f
                     fvg: None,
                     i_entry: 0,
                     i_exit: 0,
+                    ev: None,
                 });
             }
         }

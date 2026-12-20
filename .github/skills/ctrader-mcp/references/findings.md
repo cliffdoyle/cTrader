@@ -11,6 +11,30 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-20: **Strategy lab (phase 5)** — `ictscan/lab.py` + `GET /api/v2/backtests/{id}/lab` + Backtest page section
+  07 (click a group → gallery filter). Periods: tune 2020–23, validate 2024–25, 2026 LOCKED (count only). New ifvg
+  params `tap_max_h`, `zone_max_atr`, `min_vol_ratio` (0 = off). Engine re-runs (NAS100, auto trigger + leg stop,
+  2020→2025, jobs named "Lab · …", compare script session `files/lab_compare.py`): baseline tune +0.131R/395 ·
+  validate +0.229R/173, BUT every variant is negative once its 5 best trades are removed — the profit is a few
+  far-liquidity runners, and the biggest were untradeable (+51.4R on a 1.3-pt Asian stop, +94R on 4.5 pts). Fixed
+  2R/3R targets lose in the tune years (−0.09 / −0.07R) → no edge as a normal 2–3R trade. Realistic version =
+  `min_stop_atr` 1.0 (max R ~20): tune +0.092 / validate +0.276. With 4H/D zones +0.096 / +0.461; + vol ≥ 0.93
+  +0.063 / +0.768 (148/83 trades) — filters help only in validate (2024–25 trended), not proven. Lab rules found on
+  after-the-fact filtering (tap ≤ 1.25 h, entry ≤ 1.2 ATR from zone) mostly reshuffled which outliers were caught.
+  Local test `test_login_flow_and_analysis` fails on Windows (temp t.db locked at cleanup) even on HEAD 5cab6cd.
+  Deployed (backup `/root/ictscan-code-backup-20261220-142636.tgz`); 103 tests.
+- 2026-12-20: **Backtest screenshots** — IFVG trades carry `ev` evidence; `GET /api/v2/backtests/{id}/shot` renders
+  2–3 panels with nova-shot (droplet: thumb 0.2 s, full 0.35–1.1 s with 1m data). ChartData built without the Open
+  API client reads the scanner store, not chart.db → empty 1m panels in ad-hoc scripts; use the server API. The first
+  real screenshot showed a weakness the stats hide: the "tapped" HTF FVG can be far from the entry (tapped hours
+  earlier, price then ran ~200 pts away) — candidate rule for phase 5: tap within the window / near the leg.
+- 2026-12-20: **Nova chart phase 0** — Rust renderer `scanner/chart` (tiny-skia + fontdue, Inter subset) built for the
+  browser (wasm32, plain C-ABI exports, page `#/chart-lab`) and the server (`nova-shot`, Docker stage). tiny-skia's
+  `fill_rect` cost ~10 µs/call → direct buffer writes halved frame time (18.8 → 9 ms at 3200×1800); tiny-skia
+  `encode_png` 77 ms → `png` crate Compression::Fast 14 ms and 3.5× smaller. First WASM frames are slow (JIT tiering:
+  19 ms), steady state ≈ 8 ms. FastAPI serves `.wasm` as application/wasm. XAUUSD IFVG 1–5m + leg stop (1m history
+  2020→ downloaded, 2.46M candles): 628 tr −0.062 R (IS +0.091 / OOS −0.230); stop median $4.14 (mean $6.33);
+  NAS100 same setup: stop mean 50 pts, median 41 (Asian 17.5, NY 44.5).
 - 2026-12-20: IFVG trigger option `trigger_tf: "auto"` (user: enter on the inversion of the HIGHEST-timeframe FVG of
   5/4/3/2/1m formed as price reached the level, stop beyond the leg). Needs NAS100 1m history: Open API 2020→2026 =
   2.45M candles, first download ≈ 45 min (it slowed the live scanner's cycles to ~15 min meanwhile); only the windows
