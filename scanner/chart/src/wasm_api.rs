@@ -2,6 +2,8 @@
 //! passes bars through a buffer from `nc_alloc`, calls `nc_render` and copies the RGBA pixels into a canvas.
 #![allow(clippy::missing_safety_doc)]
 
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use crate::chart::{Bar, Chart};
 use crate::series::{ScaleMode, Style};
 use crate::spec;
@@ -167,4 +169,63 @@ pub unsafe extern "C" fn nc_set_pane_height(c: *mut Chart, k: u32, h: f32) {
 pub unsafe extern "C" fn nc_set_layers(c: *mut Chart, ptr: *const u8, len: usize) -> u32 {
     let s = std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap_or("");
     spec::apply_json(&mut *c, s).is_ok() as u32
+}
+
+/// Drawings + selection + hover as JSON (see `spec::DrawStateJson`); returns 1 when it parsed.
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_drawings(c: *mut Chart, ptr: *const u8, len: usize) -> u32 {
+    let s = std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap_or("");
+    spec::set_drawings_json(&mut *c, s).is_ok() as u32
+}
+
+/// Index of the drawing under CSS (x, y) or −1; its handle (−1 = body) is then at `nc_hit_handle`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_hit(c: *mut Chart, x: f32, y: f32, tol: f32) -> i32 {
+    let hit = (*c).hit_drawing(x, y, tol);
+    HIT_HANDLE.store(hit.map_or(-1, |h| h.1), Ordering::Relaxed);
+    hit.map_or(-1, |h| h.0 as i32)
+}
+
+static HIT_HANDLE: AtomicI32 = AtomicI32::new(-1);
+
+#[no_mangle]
+pub extern "C" fn nc_hit_handle() -> i32 {
+    HIT_HANDLE.load(Ordering::Relaxed)
+}
+
+/// Fractional bar index under CSS x.
+#[no_mangle]
+pub unsafe extern "C" fn nc_logical_at(c: *mut Chart, x: f32) -> f64 {
+    (*c).index_at(x)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_x_of_logical(c: *mut Chart, l: f64) -> f32 {
+    (*c).x_of(l)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_time_of_logical(c: *mut Chart, l: f64) -> f64 {
+    (*c).time_of_logical(l)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_logical_of_time(c: *mut Chart, t: f64) -> f64 {
+    (*c).logical_of_time(t)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_price_at(c: *mut Chart, y: f32) -> f64 {
+    (*c).price_at(y)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_y_of_price(c: *mut Chart, p: f64) -> f32 {
+    (*c).y_of(p)
+}
+
+/// The open / high / low / close of bar round(l) nearest to y; NaN outside the bars.
+#[no_mangle]
+pub unsafe extern "C" fn nc_magnet(c: *mut Chart, l: f64, y: f32) -> f64 {
+    (*c).magnet_price(l, y)
 }

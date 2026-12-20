@@ -36,6 +36,11 @@ impl Fonts {
         &self.fonts[w as usize]
     }
 
+    /// The embedded subset has a glyph for `ch`.
+    pub fn has(&self, ch: char) -> bool {
+        self.fonts[0].lookup_glyph_index(ch) != 0
+    }
+
     /// Width in pixels of `s` at `px`.
     pub fn width(&self, s: &str, px: f32, w: Weight) -> f32 {
         let f = self.font(w);

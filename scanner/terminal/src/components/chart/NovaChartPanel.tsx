@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarSearch, Camera, ClipboardCopy, Layers as LayersIcon, Loader2, Maximize2, Minimize2, Sparkles } from "lucide-react";
 import { api } from "../../api";
 import type { Bar, Highlight, PriceAlert, Quote, SymbolInfo, TF } from "../../types";
@@ -7,7 +7,8 @@ import { ema } from "../../lib/indicators";
 import { PALETTE, useTheme, type Palette } from "../../lib/theme";
 import { NovaChart, STYLES, type ChartInfo, type Layers, type Overlay, type ScaleMode } from "../../chart/nova/novaChart";
 import type { Drawing } from "./drawings";
-import { ToolIcon } from "./ToolIcon";
+import { DrawController, type NovaTool } from "./novaDrawings";
+import { ContextMenu, DrawingSettings, DrawToolbar, ObjectTree, SelectionBar, toolHint, type Ctx } from "./NovaDrawUI";
 
 const TFS: TF[] = ["m1", "m5", "m15", "m30", "h1", "h4", "d1", "w1"];
 const TF_SHORT: Record<TF, string> = { m1: "1m", m5: "5m", m15: "15m", m30: "30m", h1: "1h", h4: "4h", d1: "1d", w1: "1w" };
@@ -89,10 +90,12 @@ type Props = {
   aiOpen: boolean;
   onAI: () => void;
   alerts?: PriceAlert[];
+  onAlertAt?: (price: number) => void;
 };
 
-/** Terminal chart on the Nova engine (Rust → WebAssembly). Phase 1: styles, scales, panes, interaction, live data. */
-export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, onDrawings, left, headExtra, overlay, bottomRight, aiOpen, onAI, alerts }: Props) {
+/** Terminal chart on the Nova engine (Rust → WebAssembly): styles, scales, panes, interaction, live data (phase 1)
+ * and drawing tools (phase 2 — rendered and hit-tested in Rust, interaction in `novaDrawings.ts`). */
+export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, onDrawings, left, headExtra, overlay, bottomRight, aiOpen, onAI, alerts, onAlertAt }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const baseRef = useRef<HTMLCanvasElement>(null);
@@ -106,7 +109,7 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
   const frame = useRef(0);
   const layersDirty = useRef(true);
   const mouse = useRef<{ x: number; y: number } | null>(null);
-  const drag = useRef<{ kind: "plot" | "price" | "time" | "split"; x: number; y: number; pane?: number; h?: number } | null>(null);
+  const drag = useRef<{ kind: "plot" | "price" | "time" | "split" | "draw"; x: number; y: number; pane?: number; h?: number } | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<number | null>(null);
   const [ready, setReady] = useState(false);
@@ -131,6 +134,61 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     setToast(s);
     window.setTimeout(() => setToast(null), 1800);
   };
+
+  // ---- drawings (phase 2): the controller owns them; saved per user and symbol like the classic chart ----
+  const [tool, setTool] = useState<NovaTool>("cursor");
+  const [sel, setSel] = useState<Drawing[]>([]);
+  const [items, setItems] = useState<Drawing[]>([]);
+  const [hist, setHist] = useState({ undo: false, redo: false });
+  const [editId, setEditId] = useState<string | null>(null);
+  const [ctx, setCtx] = useState<Ctx | null>(null);
+  const [tree, setTree] = useState(false);
+  const [hideAll, setHideAll] = useState(false);
+  const [stay, setStay] = useState(() => localStorage.getItem("nova.stay") === "1");
+  const scheduleRef = useRef<() => void>(() => {});
+  const cbRef = useRef({ onDrawings, onSelection, flash });
+  cbRef.current = { onDrawings, onSelection, flash };
+  const uiRef = useRef({ modal: false });
+  uiRef.current.modal = !!editId || !!ctx;
+  const saveRef = useRef<{ sym: string; timer: number | null; items: Drawing[] | null }>({ sym: sym.symbol, timer: null, items: null });
+  const flushSave = useCallback(() => {
+    const s = saveRef.current;
+    if (s.timer) window.clearTimeout(s.timer);
+    s.timer = null;
+    if (!s.items) return;
+    const items = s.items;
+    s.items = null;
+    api.put(`/drawings/${s.sym}`, { items }).catch((e) => cbRef.current.flash(`Drawings not saved: ${e.message || e}`));
+  }, []);
+  const ctlRef = useRef<DrawController | null>(null);
+  if (!ctlRef.current) {
+    ctlRef.current = new DrawController(() => chartRef.current, {
+      changed: (list) => {
+        const s = saveRef.current;
+        s.items = list;
+        if (s.timer) window.clearTimeout(s.timer);
+        s.timer = window.setTimeout(flushSave, 600);
+        setItems(list);
+        cbRef.current.onDrawings(list);
+      },
+      selection: (s) => {
+        setSel(s);
+        cbRef.current.onSelection(s.length === 1 ? s[0] : null);
+      },
+      tool: setTool,
+      history: (undo, redo) => setHist({ undo, redo }),
+      redraw: () => scheduleRef.current(),
+      edit: setEditId,
+    });
+  }
+  const ctl = ctlRef.current;
+  /** The settings panel opens on the side away from the drawing it edits. */
+  const dlgLeft = useMemo(() => {
+    const ch = chartRef.current, d = editId ? ctl.byId(editId) : null;
+    if (!ch || !d?.pts.length) return false;
+    const xs = d.pts.map((p) => ch.xOfLogical(ch.logicalOfTime(p.t)));
+    return (Math.min(...xs) + Math.max(...xs)) / 2 > (boxRef.current?.clientWidth ?? 0) / 2;
+  }, [editId, ctl]);
 
   /** Lines, panes and overlays from the bars and the switches. */
   const buildLayers = useCallback((): Layers => {
@@ -231,6 +289,7 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     layersDirty.current = true;
     schedule();
   }, [schedule]);
+  scheduleRef.current = schedule;
 
   /** One page of older history; concurrent callers share the request in flight. */
   const loadOlder = useCallback((): Promise<boolean> => {
@@ -291,7 +350,7 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // bars for symbol / timeframe (+ drawings so the AI review still sees them)
+  // bars for symbol / timeframe
   useEffect(() => {
     const ch = chartRef.current;
     if (!ready || !ch) return;
@@ -299,8 +358,6 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     olderRef.current = { done: false };
     setLoading(true);
     setError(null);
-    onSelection(null);
-    api.get<{ items: Drawing[] }>(`/drawings/${sym.symbol}`).then((r) => !cancelled && onDrawings(r.items)).catch(() => {});
     api.get<{ bars: Bar[] }>(`/bars/${sym.symbol}/${tf}?n=${PAGE}`)
       .then((r) => {
         if (cancelled) return;
@@ -318,6 +375,53 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, sym.symbol, tf]);
+
+  // the market's saved drawings (a timeframe switch keeps them and their undo history)
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    flushSave();
+    saveRef.current.sym = sym.symbol;
+    ctl.setMeta({ digits: sym.digits, pip: sym.pip, unit: sym.unit });
+    ctl.load([]);
+    setItems([]);
+    setEditId(null);
+    setCtx(null);
+    api.get<{ items: Drawing[] }>(`/drawings/${sym.symbol}`).then((r) => {
+      if (cancelled) return;
+      ctl.load(r.items || []);
+      setItems(ctl.items);
+      cbRef.current.onDrawings(ctl.items);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, sym.symbol, sym.digits, sym.pip, sym.unit, ctl, flushSave]);
+  useEffect(() => () => flushSave(), [flushSave]);
+  useEffect(() => {
+    ctl.hideAll = hideAll;
+    ctl.sync();
+  }, [hideAll, ctl]);
+  useEffect(() => {
+    ctl.stay = stay;
+    localStorage.setItem("nova.stay", stay ? "1" : "0");
+  }, [stay, ctl]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (uiRef.current.modal) {
+        if (e.key === "Escape") setCtx(null);
+        return;
+      }
+      // copy / paste / select-all belong to the page unless the chart has focus and no text is selected
+      const clip = (e.ctrlKey || e.metaKey) && ["c", "v", "a"].includes(e.key.toLowerCase());
+      if (clip && (document.activeElement !== boxRef.current || !(window.getSelection()?.isCollapsed ?? true))) return;
+      if (ctl.key(e)) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ctl]);
 
   // previous day high / low
   useEffect(() => {
@@ -347,8 +451,9 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     ch.setStyle(view.style);
     ch.setScale(view.mode, view.inverted);
     ch.setFlags(ind.sessions, false);
+    ctl.magnet = view.magnet;
     relayer();
-  }, [ind, view, ready, relayer]);
+  }, [ind, view, ready, relayer, ctl]);
   useEffect(() => {
     chartRef.current?.setDark(theme === "dark");
     relayer();
@@ -382,27 +487,34 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
   };
   const zoneAt = (x: number, y: number) => {
     const info = chartRef.current?.info(x, y);
-    if (!info) return { kind: "plot" as const };
+    if (!info) return { kind: "plot" as const, main: true };
     const split = info.pane_tops.findIndex((t) => Math.abs(y - t) <= 4);
     if (split >= 0 && x < info.plot_w) return { kind: "split" as const, pane: split };
     if (y > info.total_h) return { kind: "time" as const };
     if (x > info.plot_w) return { kind: (y < info.plot_h ? "price" : "none") as "price" | "none" };
-    return { kind: "plot" as const };
+    return { kind: "plot" as const, main: y <= info.plot_h };
   };
   const cursorFor = (k: string) => ({ split: "row-resize", time: "ew-resize", price: "ns-resize", plot: "crosshair", none: "default" })[k] || "default";
+  const mods = (e: React.PointerEvent | React.MouseEvent) =>
+    ({ shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, touch: "pointerType" in e && e.pointerType === "touch" });
 
   const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return; // right button = context menu
     const p = pos(e);
     pointers.current.set(e.pointerId, p);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     boxRef.current?.focus();
-    if (pointers.current.size === 2) {
+    if (pointers.current.size === 2 && !ctl.busy) {
       const [a, b] = [...pointers.current.values()];
       pinch.current = Math.hypot(a.x - b.x, a.y - b.y);
       drag.current = null;
       return;
     }
     const z = zoneAt(p.x, p.y);
+    if (z.kind === "plot" && z.main && ctl.down(p.x, p.y, mods(e))) {
+      drag.current = { kind: "draw", x: p.x, y: p.y };
+      return;
+    }
     if (z.kind === "none") return;
     drag.current = { kind: z.kind, x: p.x, y: p.y, pane: "pane" in z ? z.pane : undefined, h: state.current.view.volH };
     if (z.kind === "plot") boxRef.current!.style.cursor = "grabbing";
@@ -421,8 +533,16 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
       return schedule();
     }
     const d = drag.current;
+    if (d?.kind === "draw" || (!d && ctl.draft)) {
+      ctl.move(p.x, p.y, mods(e));
+      return drawOverlay();
+    }
     if (!d) {
-      boxRef.current!.style.cursor = cursorFor(zoneAt(p.x, p.y).kind);
+      const z = zoneAt(p.x, p.y);
+      let cur = cursorFor(z.kind);
+      if (z.kind === "plot" && z.main) cur = ctl.tool !== "cursor" ? "crosshair" : ctl.hoverAt(p.x, p.y) ?? cur;
+      else ctl.clearHover();
+      boxRef.current!.style.cursor = cur;
       return drawOverlay();
     }
     const dx = p.x - d.x, dy = p.y - d.y;
@@ -446,18 +566,35 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     if (pointers.current.size < 2) pinch.current = null;
     const d = drag.current;
     drag.current = null;
+    if (d?.kind === "draw") {
+      const p = pos(e);
+      ctl.up(p.x, p.y);
+    }
     if (d?.kind === "split" && d.h) setView((v) => ({ ...v, volH: Math.round(d.h!) }));
     if (boxRef.current) boxRef.current.style.cursor = "crosshair";
     drawOverlay();
   };
   const onDoubleClick = (e: React.MouseEvent) => {
     const p = pos(e);
-    const z = zoneAt(p.x, p.y).kind;
+    const z = zoneAt(p.x, p.y);
     const ch = chartRef.current;
     if (!ch) return;
-    if (z === "price") ch.resetScale();
-    else if (z === "time") ch.resetView();
+    if (z.kind === "plot" && z.main && ctl.dblclick(p.x, p.y)) return;
+    if (z.kind === "price") ch.resetScale();
+    else if (z.kind === "time") ch.resetView();
     schedule();
+  };
+  /** Right-click: cancels a drawing in progress, otherwise the drawing / chart menu. */
+  const onContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const ch = chartRef.current;
+    if (!ch) return;
+    if (ctl.draft || ctl.tool !== "cursor") return ctl.setTool("cursor");
+    const p = pos(e);
+    const z = zoneAt(p.x, p.y);
+    if (z.kind !== "plot" || !z.main) return;
+    const hit = ctl.selectAt(p.x, p.y);
+    setCtx({ x: e.clientX, y: e.clientY, price: ch.priceAt(p.y), drawing: !!hit });
   };
 
   // wheel: zoom (pinch on trackpads arrives as ctrl+wheel), horizontal scroll pans; needs a non-passive listener
@@ -500,9 +637,11 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     if (!ch) return;
     ch.setFlags(state.current.ind.sessions, true);
     ch.setHover(null);
+    ctl.sync(true); // drawings without selection handles
     ch.render();
     then(ch.canvas);
     ch.setFlags(state.current.ind.sessions, false);
+    ctl.sync();
     schedule();
   };
   const fileName = () => `${sym.symbol}-${TF_SHORT[tf]}-${new Date().toISOString().slice(0, 16).replace(":", "")}.png`;
@@ -636,24 +775,31 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
           </div>
         )}
         {overlay}
+        {sel.length > 0 && !editId && <SelectionBar ctl={ctl} sel={sel} onEdit={setEditId} onAlert={onAlertAt} />}
+        {tree && !editId && <ObjectTree ctl={ctl} items={items} sel={sel} digits={sym.digits} onClose={() => setTree(false)} onEdit={setEditId} />}
+        {editId && <DrawingSettings key={editId} ctl={ctl} id={editId} digits={sym.digits} left={dlgLeft} onClose={() => setEditId(null)} />}
+        {toolHint(tool) && <div className="draw-hint">{toolHint(tool)}</div>}
         {error && <div className="chart-msg">{error}</div>}
         {toast && <div className="chart-toast">{toast}</div>}
         <div className="chart-el nova-el" ref={boxRef} tabIndex={0} onKeyDown={onKey}
           onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
-          onPointerLeave={() => { if (!drag.current) { mouse.current = null; setHover(null); drawOverlay(); } }}
-          onDoubleClick={onDoubleClick}>
+          onPointerLeave={() => { if (!drag.current) { mouse.current = null; setHover(null); ctl.clearHover(); drawOverlay(); } }}
+          onDoubleClick={onDoubleClick} onContextMenu={onContextMenu}>
           <canvas ref={baseRef} />
           <canvas ref={overRef} className="nova-overlay" />
         </div>
+        {ctx && (
+          <ContextMenu ctx={ctx} ctl={ctl} sel={sel} digits={sym.digits} hideAll={hideAll} onClose={() => setCtx(null)} onEdit={setEditId}
+            onAlert={onAlertAt} onTree={() => setTree(true)} onHideAll={() => setHideAll((v) => !v)}
+            onResetView={() => { chartRef.current?.resetView(); schedule(); }} onAutoScale={() => { chartRef.current?.resetScale(); schedule(); }} />
+        )}
         <span className="tz-tag" title="Times in New York; trading day 17:00 → 17:00 NY">{nyZoneTag()}</span>
       </div>
 
       <div className="chart-foot">
-        <div className="tool-pill">
-          <button title="Magnet: the crosshair snaps to open / high / low / close" className={view.magnet ? "gold" : ""}
-            onClick={() => setView({ ...view, magnet: !view.magnet })}><ToolIcon tool="magnet" size={17} /></button>
-        </div>
-        <span className="muted small nova-note">Nova engine (beta) · drawing tools arrive in phase 2 — switch to Classic to draw</span>
+        <DrawToolbar ctl={ctl} tool={tool} magnet={view.magnet} onMagnet={() => setView({ ...view, magnet: !view.magnet })} stay={stay}
+          onStay={() => setStay((v) => !v)} hist={editId ? { undo: false, redo: false } : hist} hideAll={hideAll} onHideAll={() => setHideAll((v) => !v)} tree={tree}
+          onTree={() => setTree((v) => !v)} count={items.length} />
         <div className="grow" />
         {bottomRight}
       </div>

@@ -104,14 +104,14 @@ export function Terminal({ symbols, quotes, ai }: { symbols: SymbolInfo[]; quote
   const liveCount = Object.values(quotes).filter((q) => q.live).length;
 
   const engineToggle = (
-    <div className="tf-pill engine-pill" title="Chart engine: Classic (lightweight-charts, drawing tools) or Nova (Rust/WebAssembly, phase 1)">
+    <div className="tf-pill engine-pill" title="Chart engine: Classic (lightweight-charts) or Nova (Rust/WebAssembly, with the full drawing tools)">
       <button className={engine === "classic" ? "on" : ""} onClick={() => setEngine("classic")}>Classic</button>
       <button className={engine === "nova" ? "on" : ""} onClick={() => setEngine("nova")}>Nova β</button>
     </div>
   );
   const panelProps = {
     sym, tf, setTf, quote: quotes[sym.symbol], highlight, onSelection, onDrawings,
-    aiOpen, onAI: () => setAiOpen((v) => !v), alerts, headExtra: engineToggle,
+    aiOpen, onAI: () => setAiOpen((v) => !v), alerts, onAlertAt: alertAt, headExtra: engineToggle,
     left: (
       <>
         <SymbolPicker symbols={symbols} quotes={quotes} current={sym} onPick={setSymbol} favs={favs} toggleFav={toggleFav} />
@@ -130,7 +130,7 @@ export function Terminal({ symbols, quotes, ai }: { symbols: SymbolInfo[]; quote
     <div className="term">
       {engine === "nova"
         ? <NovaChartPanel {...panelProps} />
-        : <ChartPanel {...panelProps} layerRef={layerRef} onAlertAt={alertAt} />}
+        : <ChartPanel {...panelProps} layerRef={layerRef} />}
       <aside className="term-side">
         <SetupCard data={analysis} loading={aLoading} active={activeCheck} onPick={pickCheck} onRefresh={loadAnalysis} />
         <ScannerCard rows={scan} flags={flags} current={sym.symbol} onPick={setSymbol} live={liveCount} />

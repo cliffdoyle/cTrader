@@ -11,11 +11,12 @@
 //!           · {"kind": "hline", p, t0?, t1?, color, dash?, width?, label?, tag?, fit?}
 //!           · {"kind": "line", t0, p0, t1, p1, color, width?, dash?} · {"kind": "marker", t, p, text, color, below?}
 //!           colours "#rrggbb" or "#rrggbbaa".
+//! Panels may also carry "drawings" (the terminal's saved drawings: trend, rect, fib, long, text, …) with "pip"/"unit".
 //! `nova-shot --bench` renders a synthetic 5,000-bar chart 50 times and prints the timing.
 
 use nova_chart::text::{Fonts, Weight};
 use nova_chart::series::Style;
-use nova_chart::spec::{color, overlay, pane, series, LineSpec, Ov, PaneSpec};
+use nova_chart::spec::{color, drawings_state, overlay, pane, series, DrawStateJson, LineSpec, Ov, PaneSpec};
 use nova_chart::theme::{DARK, LIGHT};
 use nova_chart::{Bar, Chart};
 use serde::Deserialize;
@@ -56,6 +57,13 @@ struct Panel {
     style: u32,
     #[serde(default = "onef")]
     weight: f32,
+    /// User drawings in the terminal's format (`/api/v2/drawings/{sym}` items) + pip size / unit for their labels.
+    #[serde(default)]
+    drawings: Vec<serde_json::Value>,
+    #[serde(default)]
+    pip: f64,
+    #[serde(default)]
+    unit: String,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +113,7 @@ fn render_panel(p: Panel, w: f32, h: f32, dpr: f32, dark: bool) -> Chart {
     c.lines = p.lines.into_iter().map(series).collect();
     c.panes = p.panes.into_iter().map(pane).collect();
     c.style = Style::from_u32(p.style);
+    c.drawings = drawings_state(DrawStateJson { items: p.drawings, pip: p.pip, unit: p.unit, ..Default::default() });
     if let Some(v) = p.view {
         c.fit_time(v.from, v.to, v.margin);
     }

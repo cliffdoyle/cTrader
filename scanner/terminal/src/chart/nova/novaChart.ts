@@ -35,6 +35,16 @@ type Exports = {
   nc_update_last(c: number, t: number, o: number, h: number, l: number, cl: number, v: number): void;
   nc_set_pane_height(c: number, k: number, h: number): void;
   nc_set_layers(c: number, p: number, len: number): number;
+  nc_set_drawings(c: number, p: number, len: number): number;
+  nc_hit(c: number, x: number, y: number, tol: number): number;
+  nc_hit_handle(): number;
+  nc_logical_at(c: number, x: number): number;
+  nc_x_of_logical(c: number, l: number): number;
+  nc_time_of_logical(c: number, l: number): number;
+  nc_logical_of_time(c: number, t: number): number;
+  nc_price_at(c: number, y: number): number;
+  nc_y_of_price(c: number, p: number): number;
+  nc_magnet(c: number, l: number, y: number): number;
 };
 
 /** Chart styles, in the renderer's numbering. */
@@ -132,6 +142,41 @@ export class NovaChart {
   /** Replaces overlays, main-chart lines and panes; false if the JSON was rejected. */
   setLayers(layers: Layers): boolean {
     return this.withStr(JSON.stringify(layers), (p, len) => this.x.nc_set_layers(this.c, p, len) === 1);
+  }
+
+  /** Drawings (z-order, last on top) + selected ids + hovered id — see `scanner/chart/src/drawings.rs`. */
+  setDrawings(json: string): boolean {
+    return this.withStr(json, (p, len) => this.x.nc_set_drawings(this.c, p, len) === 1);
+  }
+  /** Index (in the last `setDrawings` list) and handle (−1 = body) of the drawing under CSS (x, y). */
+  hit(x: number, y: number, tol = 6): { i: number; handle: number } | null {
+    const i = this.x.nc_hit(this.c, x, y, tol);
+    return i < 0 ? null : { i, handle: this.x.nc_hit_handle() };
+  }
+  /** Fractional bar index under CSS x, and back. */
+  logicalAt(x: number) {
+    return this.x.nc_logical_at(this.c, x);
+  }
+  xOfLogical(l: number) {
+    return this.x.nc_x_of_logical(this.c, l);
+  }
+  /** Bar index ↔ unix time (interpolated between bars, extrapolated with the timeframe beyond them). */
+  timeOfLogical(l: number) {
+    return this.x.nc_time_of_logical(this.c, l);
+  }
+  logicalOfTime(t: number) {
+    return this.x.nc_logical_of_time(this.c, t);
+  }
+  priceAt(y: number) {
+    return this.x.nc_price_at(this.c, y);
+  }
+  yOfPrice(p: number) {
+    return this.x.nc_y_of_price(this.c, p);
+  }
+  /** Open/high/low/close of bar round(l) nearest to y, or null outside the bars. */
+  magnet(l: number, y: number): number | null {
+    const v = this.x.nc_magnet(this.c, l, y);
+    return Number.isNaN(v) ? null : v;
   }
 
   setDark(dark: boolean) {

@@ -3,9 +3,10 @@
 
 use serde::Deserialize;
 
+use crate::chart::drawings::{DrawState, Drawing, Kind, Pt};
 use crate::chart::{Chart, Overlay};
 use crate::series::{Pane, PaneKind, Series};
-use crate::theme::Rgba;
+use crate::theme::{rgb, Rgba};
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -110,6 +111,81 @@ pub fn apply_json(chart: &mut Chart, json: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A saved drawing as the terminal stores it (`components/chart/drawings.ts` → `Drawing`).
+#[derive(Deserialize)]
+pub struct DrawJson {
+    #[serde(default)]
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub pts: Vec<PtJson>,
+    pub color: Option<String>,
+    pub text: Option<String>,
+    pub width: Option<f32>,
+    pub dash: Option<u8>,
+    pub fill: Option<f32>,
+    pub ext: Option<u8>,
+    pub size: Option<f32>,
+    pub levels: Option<Vec<f64>>,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+#[derive(Deserialize)]
+pub struct PtJson {
+    pub t: f64,
+    pub p: f64,
+}
+
+/// What `nc_set_drawings` receives: drawings in z-order, selected ids, hovered id, pip size and distance unit.
+#[derive(Deserialize, Default)]
+pub struct DrawStateJson {
+    #[serde(default)]
+    pub items: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub sel: Vec<String>,
+    #[serde(default)]
+    pub hover: Option<String>,
+    #[serde(default)]
+    pub pip: f64,
+    #[serde(default)]
+    pub unit: String,
+}
+
+/// One drawing; a malformed entry becomes a hidden placeholder so indices still match the browser's list.
+pub fn drawing(v: serde_json::Value) -> Drawing {
+    match serde_json::from_value::<DrawJson>(v) {
+        Ok(j) => Drawing {
+            id: j.id,
+            kind: Kind::parse(&j.kind),
+            pts: j.pts.into_iter().filter(|p| p.t.is_finite() && p.p.is_finite()).map(|p| Pt { t: p.t, p: p.p }).collect(),
+            color: j.color.as_deref().map(color).unwrap_or(rgb(0xb0, 0x8d, 0x57)),
+            text: j.text.unwrap_or_default(),
+            width: j.width.unwrap_or(1.5).clamp(0.5, 8.0),
+            dash: j.dash.unwrap_or(0).min(2),
+            fill: j.fill,
+            ext: j.ext,
+            size: j.size.unwrap_or(0.0),
+            levels: j.levels.unwrap_or_default().into_iter().filter(|v| v.is_finite()).collect(),
+            hidden: j.hidden,
+            locked: j.locked,
+        },
+        Err(_) => Drawing { hidden: true, ..Drawing::new(Kind::Other, Vec::new(), rgb(0, 0, 0)) },
+    }
+}
+
+pub fn drawings_state(s: DrawStateJson) -> DrawState {
+    DrawState { items: s.items.into_iter().map(drawing).collect(), sel: s.sel, hover: s.hover, pip: s.pip, unit: s.unit }
+}
+
+pub fn set_drawings_json(chart: &mut Chart, json: &str) -> Result<(), String> {
+    let s: DrawStateJson = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    chart.drawings = drawings_state(s);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,5 +201,24 @@ mod tests {
         assert!(c.lines[0].values[0].is_nan());
         assert_eq!((c.panes[0].height, c.panes[1].height), (80.0, 96.0));
         assert!(apply_json(&mut c, "{bad").is_err());
+    }
+
+    #[test]
+    fn drawings_json_keeps_indices_and_reads_classic_drawings() {
+        let mut c = Chart::new(800.0, 500.0, 1.0);
+        // a classic drawing (no style fields), a styled one, a malformed one and an unknown kind
+        let json = r##"{"items":[{"id":"a","kind":"trend","pts":[{"t":1797292800,"p":21000},{"t":1797296400,"p":21050}],"color":"#4a7fb0"},
+            {"id":"b","kind":"rect","pts":[{"t":1,"p":2},{"t":3,"p":4}],"color":"#d0584d80","width":3,"dash":1,"fill":0.3,"locked":true},
+            {"id":"c","kind":"fib","pts":"oops"},{"id":"d","kind":"pitchfork","pts":[]}],
+            "sel":["b"],"hover":"a","pip":0.0001,"unit":"pips"}"##;
+        set_drawings_json(&mut c, json).unwrap();
+        let d = &c.drawings;
+        assert_eq!(d.items.len(), 4);
+        assert_eq!((d.items[0].kind, d.items[0].width, d.items[0].dash, d.items[0].pts.len()), (Kind::Trend, 1.5, 0, 2));
+        assert_eq!((d.items[1].color.a, d.items[1].width, d.items[1].fill, d.items[1].locked), (0x80, 3.0, Some(0.3), true));
+        assert!(d.items[2].hidden && d.items[2].kind == Kind::Other);
+        assert_eq!(d.items[3].kind, Kind::Other);
+        assert_eq!((d.sel.clone(), d.hover.as_deref(), d.unit.as_str()), (vec!["b".to_string()], Some("a"), "pips"));
+        assert!(set_drawings_json(&mut c, "[").is_err());
     }
 }

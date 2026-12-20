@@ -108,16 +108,17 @@ the app into `ictscan/web/terminal/`, which FastAPI serves at `/app/` (commit th
   and converts the quote currency to USD with live quotes. Portfolio, Backtests, Live trades, Journal and Alerts pages are
   placeholders for the next phase.
 
-## Nova chart (`chart/`, Rust, 2026-12-20 — phases 0, 1, 4-lite, 5)
+## Nova chart (`chart/`, Rust, 2026-12-20 — phases 0, 1, 2, 4-lite, 5)
 One renderer for the browser chart and the server-side backtest screenshots (plan: session plan.md). Crate
 `nova-chart`: `chart.rs` (bars, viewport = bar spacing + right offset, price scale, New York trading-day time axis
 — 17:00 NY day break, labels ranked year/month/day/12h/4h/1h/30m/15m/5m, no overlaps —, series, panes, grid, axes,
-last-price label, legend, overlays), `series.rs` (styles, scale modes, line series, panes, Heikin Ashi), `spec.rs`
-(JSON for overlays/lines/panes, shared by the browser and `nova-shot`), `text.rs` (fontdue, embedded Inter subset —
+last-price label, legend, overlays), `drawings.rs` (user drawings: rendering, hit-testing, handles, time ↔ bar
+mapping), `series.rs` (styles, scale modes, line series, panes, Heikin Ashi), `spec.rs`
+(JSON for overlays/lines/panes/drawings, shared by the browser and `nova-shot`), `text.rs` (fontdue, embedded Inter subset —
 OFL, `assets/`), `scale.rs`, `time.rs`, `theme.rs` (cream/dark).
 Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's generic fill cost ~10 µs per call).
 - **Phase 1 — Terminal chart on Nova (beta).** The Terminal header has a **Classic / Nova β** switch (saved per
-  browser, `nova.engine`); Classic (lightweight-charts) keeps the drawing tools until phase 2.
+  browser, `nova.engine`); Classic is lightweight-charts with the original drawing layer.
   `components/chart/NovaChartPanel.tsx`: styles candles / hollow / OHLC bars / line / area / baseline / Heikin Ashi;
   price scale Auto / Log / % (from the first visible close) / Inverted; volume pane with a draggable splitter;
   EMA 20/50/200 lines, swing markers, PDH/PDL, price-alert lines and the AI-review highlight as overlays;
@@ -128,8 +129,31 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   when scrolling to the left edge (1,500 bars per request); live forming candle from the quote stream; PNG download
   and copy-to-clipboard with the legend drawn in; full screen. Settings in `localStorage` (`nova.view`, `nova.ind`).
   Panes never take more than half the chart height; on screens ≤ 900 px the chart keeps at least 360 px.
+- **Phase 2 — drawing tools on Nova (2026-12-20).** Trend line, ray, extended line, arrow, horizontal line / ray,
+  vertical line, parallel channel (3 clicks), rectangle, ellipse, path (double-click / Enter ends it), brush, Fib
+  retracement (classic levels, OTE band, volume profile + POC), trend-based Fib extension (A, B, C), long / short
+  position, text, callout, price range, date range, date & price range. Tool bar under the chart: grouped fly-outs
+  (each group remembers its last tool, `nova.tools`), long/short, magnet (Ctrl inverts it while drawing), stay in
+  drawing mode (`nova.stay`), undo/redo, hide all, object tree, remove all. Two-point tools: two clicks or press-drag;
+  right-click or Esc cancels. Select = click, Shift/Ctrl-click = multi-select, Ctrl+A = all; drag the body (all
+  selected, bar-snapped) or a handle; Del deletes, Ctrl+C / Ctrl+V copy-paste (also across markets), Ctrl+Z / Ctrl+Y.
+  Shortcuts Alt+T trend, Alt+H horizontal line, Alt+J horizontal ray, Alt+V vertical, Alt+F Fib, Alt+C channel,
+  Alt+B brush. Selection bar: colours, settings, lock, clone, alert (horizontal lines), delete; right-click menu:
+  settings, clone, copy, lock, hide, z-order (front / forward / backward / back), alert, delete — on the empty chart:
+  paste, horizontal line / alert at the price, reset view, auto-fit, hide drawings, object tree, remove all. Settings
+  panel (double-click): colour (+ custom), width, solid / dashed / dotted, fill opacity, extend left/right, text and
+  size, Fib levels, exact prices per point, locked / hidden — live preview, OK = one undo step, Esc / Cancel restores.
+  Object tree: z-order list with show/hide, lock, delete. Selected drawings tag their prices on the axis and shade
+  their price/time span; horizontal lines always tag their price. PNG export draws them without handles.
+  Split: Rust (`drawings.rs`) renders, hit-tests (`nc_hit`) and converts coordinates (`nc_logical_at`,
+  `nc_time_of_logical`, `nc_price_at`, `nc_magnet` …); `terminal/src/components/chart/novaDrawings.ts` owns the state
+  machine, undo and clipboard; `NovaDrawUI.tsx` the React parts. Drawings use the classic format (`Drawing` in
+  `drawings.ts`, saved via `/api/v2/drawings/{sym}`) with optional style fields (`width`, `dash`, `fill`, `ext`,
+  `size`, `levels`, `hidden`, `locked`), so existing drawings show unchanged; Classic skips the kinds and hidden
+  drawings it cannot draw but keeps them when it saves. A timeframe switch keeps the drawings and their undo history.
+  `nova-shot` panels accept `drawings` (+ `pip`/`unit`) too.
 - Browser: `npm run wasm` (in `terminal/`) builds `--target wasm32-unknown-unknown --features wasm` (plain C-ABI
-  exports in `wasm_api.rs`, no wasm-bindgen; with serde_json for layers ≈ 850 KB, 315 KB gzip) into
+  exports in `wasm_api.rs`, no wasm-bindgen; with serde_json for layers ≈ 935 KB, 346 KB gzip) into
   `terminal/src/chart/nova/nova_chart.wasm`; `novaChart.ts` blits frames into a canvas, the crosshair is a cheap
   overlay canvas. Test page `#/chart-lab`.
 - Server: `nova-shot < request.json > chart.png` (Docker stage `chart` → `/app/bin/nova-shot`, `ICTSCAN_SHOT_BIN`);
@@ -138,7 +162,9 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   ~2 ms + 0.5 ms blit); PNG (fast compression) 14 ms; a 1m screenshot on the droplet 39 ms end to end.
   Tests: `cargo test --release` in `chart/` (calendar/NY offsets, ticks/formatting, pan direction + zoom anchor,
   time-axis ranks, every style × scale mode round-trips prices, panes/crosshair/magnet, live ticks, go to date,
-  manual scale, off-screen overlays ignored by the auto scale, layers JSON, Heikin Ashi).
+  manual scale, off-screen overlays ignored by the auto scale, layers JSON, Heikin Ashi; drawings: time ↔ bar
+  mapping, ray clipping, hit-testing + handles, position / channel geometry, every kind renders, drawings JSON keeps
+  indices and reads classic drawings).
 - **Backtest screenshots (phase 4-lite, 2026-12-20).** The IFVG engine attaches `ev` (evidence) to every trade:
   window, bias candle, tapped HTF FVG (tf, range, formed, tap), swept level (kind, side, price, time), leg (start →
   extreme), watched gap (tf, range, times), inversion candle, 1H target swing. `Chart.overlays` (band, rect, hline with

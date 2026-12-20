@@ -10,7 +10,7 @@ pub mod text;
 pub mod theme;
 pub mod time;
 
-pub use chart::{Bar, Chart};
+pub use chart::{drawings, Bar, Chart};
 
 #[cfg(feature = "wasm")]
 mod wasm_api;

@@ -6,13 +6,24 @@ import type { Bar, Highlight } from "../../types";
 import { dispTime, fmtPrice, nyFull } from "../../lib/time";
 import { PALETTE, type Palette } from "../../lib/theme";
 
-export type Kind = "trend" | "ray" | "hline" | "hray" | "vline" | "rect" | "fib" | "long" | "short" | "text" | "measure";
+/** Classic tools + the Nova (phase 2) tools; Classic skips the kinds it cannot draw. */
+export type Kind =
+  | "trend" | "ray" | "hline" | "hray" | "vline" | "rect" | "fib" | "long" | "short" | "text" | "measure"
+  | "extended" | "arrow" | "ellipse" | "channel" | "fibext" | "callout" | "path" | "brush" | "prange" | "drange";
 export type Tool = "cursor" | Kind;
 export type Pt = { t: number; p: number };
-export type Drawing = { id: string; kind: Kind; pts: Pt[]; color: string; text?: string };
+/** Saved per user and symbol (`/api/v2/drawings/{sym}`); the style fields are optional so older drawings stay valid.
+ * Rendered by the Nova engine in `scanner/chart/src/drawings.rs` (dash 0 solid · 1 dashed · 2 dotted; fill = opacity
+ * 0–1; ext = extend 1 left · 2 right). */
+export type Drawing = {
+  id: string; kind: Kind; pts: Pt[]; color: string; text?: string;
+  width?: number; dash?: 0 | 1 | 2; fill?: number; ext?: number; size?: number; levels?: number[];
+  hidden?: boolean; locked?: boolean;
+};
 
 const CLICKS: Record<Kind, number> = {
   trend: 2, ray: 2, hline: 1, hray: 1, vline: 1, rect: 2, fib: 2, long: 2, short: 2, text: 1, measure: 2,
+  extended: 2, arrow: 2, ellipse: 2, channel: 3, fibext: 3, callout: 2, path: 2, brush: 2, prange: 2, drange: 2,
 };
 export const FIB_LEVELS = [0, 0.25, 0.5, 0.618, 0.705, 0.75, 0.79, 1];
 export const COLORS = ["#b08d57", "#4a7fb0", "#2f9e6e", "#d0584d", "#8c6bc2", "#d9913a", "#7d8794"];
@@ -285,7 +296,7 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
       const { width: w, height: h } = mediaSize;
       if (this.breaks) this.drawBreaks(ctx, w, h);
       if (this.highlight) this.drawHighlight(ctx, this.highlight, w);
-      for (const d of this.items) this.drawOne(ctx, d, w, h, d.id === this.selected, d.id === this.hover);
+      for (const d of this.items) if (!d.hidden) this.drawOne(ctx, d, w, h, d.id === this.selected, d.id === this.hover);
       if (this.draft) this.drawOne(ctx, this.draft, w, h, true, false);
     });
   }
@@ -574,6 +585,7 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
     const { w, h } = this.paneSize();
     for (let k = this.items.length - 1; k >= 0; k--) {
       const d = this.items[k];
+      if (d.hidden) continue;
       const pts = d.pts.map((p) => ({ x: this.tToX(p.t), y: this.pToY(p.p) }));
       let on = false;
       switch (d.kind) {

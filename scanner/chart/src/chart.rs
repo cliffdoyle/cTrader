@@ -10,6 +10,10 @@ use crate::text::{Fonts, Weight};
 use crate::theme::{Rgba, Theme, DARK, LIGHT};
 use crate::time::{civil_from_days, ny_local, trading_clock, DAY, MONTHS, WEEKDAYS};
 
+#[path = "drawings.rs"]
+pub mod drawings;
+use drawings::DrawState;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bar {
     pub t: i64,
@@ -86,6 +90,8 @@ pub struct Chart {
     pub lines: Vec<Series>,
     /// Panes under the main chart (volume, oscillators).
     pub panes: Vec<Pane>,
+    /// User drawings (trend lines, shapes, Fibs, positions…) with the selection and hover state.
+    pub drawings: DrawState,
     pm: Pixmap,
     fonts: Fonts,
     lo: f64,
@@ -139,7 +145,7 @@ impl Chart {
             w, h, dpr, bars: Vec::new(), tf_secs: 300, symbol: String::new(), digits: 2, spacing: 8.0, right_offset: 5.0,
             theme: LIGHT, overlays: Vec::new(), show_last: true, fade_after: None, title: String::new(), style: Style::Candles,
             mode: ScaleMode::Normal, inverted: false, auto_scale: true, session_breaks: true, legend: true, hover: None,
-            lines: Vec::new(), panes: Vec::new(), pm, fonts: Fonts::new(), lo: 0.0, hi: 1.0, pct_base: 1.0, shown: Vec::new(),
+            lines: Vec::new(), panes: Vec::new(), drawings: DrawState::default(), pm, fonts: Fonts::new(), lo: 0.0, hi: 1.0, pct_base: 1.0, shown: Vec::new(),
             info: String::new(),
         }
     }
@@ -608,6 +614,7 @@ impl Chart {
                 self.fonts.draw(&mut self.pm, "after entry →", x + 5.0 * d, 56.0 * d, 10.5 * d, Weight::SemiBold, th.text_dim);
             }
         }
+        self.draw_drawings();
 
         // panes under the main chart (their background also hides main-chart bleed with a manual scale)
         let pane_labels = self.draw_panes(a, b);
@@ -636,6 +643,7 @@ impl Chart {
         rect(&mut self.pm, px(pw), 0.0, hair, px(self.h), th.axis_line);
         rect(&mut self.pm, 0.0, px(th_all), px(self.w), hair, th.axis_line);
         self.draw_overlays(Pass::Tags);
+        self.draw_drawing_tags();
 
         // last price: dashed line + label on the axis (the real close, also for Heikin Ashi)
         let prev = if self.bars.len() > 1 { self.bars[self.bars.len() - 2].c } else { last.o };
