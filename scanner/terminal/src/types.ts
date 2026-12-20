@@ -1,0 +1,125 @@
+export type User = {
+  id: number;
+  login: string;
+  name: string;
+  role: "admin" | "member";
+  status: "active" | "disabled";
+  plan: string;
+  expires_at: string | null;
+  created_at: string | null;
+  last_login: string | null;
+};
+
+export type AIStatus = { configured: boolean; provider: string | null; model: string | null; daily_limit: number };
+
+export type Spec = {
+  lot_units: number;
+  base?: string;
+  quote?: string;
+  min_lots?: number;
+  step_lots?: number;
+  max_lots?: number;
+  description?: string;
+};
+
+export type SymbolInfo = {
+  symbol: string;
+  class: string;
+  group: string;
+  digits: number;
+  pip: number;
+  spread: number;
+  unit: "pips" | "pts";
+  spec: Spec;
+  spec_source: "broker" | "estimate";
+  scanner: boolean;
+};
+
+export type Quote = {
+  bid: number | null;
+  ask: number | null;
+  t: string | null;
+  live: boolean;
+  day_open: number | null;
+  chg_pct: number | null;
+};
+
+export type Bar = { time: number; open: number; high: number; low: number; close: number; volume: number };
+
+export type TF = "m1" | "m5" | "m15" | "m30" | "h1" | "h4" | "d1" | "w1";
+
+export type Highlight =
+  | { type: "zone"; low: number; high: number; dir?: string; label?: string }
+  | { type: "level"; price: number; label?: string }
+  | { type: "range"; low: number; high: number; label?: string }
+  | { type: "position"; entry: number; stop: number; target?: number | null; dir?: string };
+
+export type CheckItem = {
+  id: string;
+  label: string;
+  status: "pass" | "fail" | "info";
+  detail: string;
+  highlight: Highlight | null;
+  tf: string | null;
+};
+
+export type Analysis = {
+  symbol: string;
+  bias: string | null;
+  score: number | null;
+  checklist: CheckItem[];
+  as_of: string | null;
+  note: string;
+};
+
+export type AIReview = {
+  verdict: "take" | "wait" | "skip";
+  summary: string;
+  items: { ref?: string; comment: string }[];
+  answer?: string;
+};
+
+export type ScanRow = { symbol: string; score: number | null; bias: string | null; setups: number; passed: number };
+
+
+export type PriceAlert = {
+  id: number; symbol: string; cond: "above" | "below" | "cross"; price: number; note: string; email: number; active: number;
+  created_at: string; triggered_at: string | null;
+};
+export type AlertEvent = { id: number; alert_id: number; symbol: string; title: string; body: string; price: number; t: string };
+export type ScanNote = { id: number; symbol: string; title: string; body: string; t: string; stage: string; setup_id: string; popup: boolean };
+export type AlertFeed = { scanner: ScanNote[]; price: AlertEvent[]; seen: { scan_id: number; price_id: number }; unread: number };
+
+export type BtStats = {
+  trades: number; wins: number; losses: number; breakevens: number; win_rate: number; total_r: number; avg_r: number;
+  profit_factor: number | null; max_dd_r: number; net_pct: number; max_dd_pct: number; recovery_factor: number | null;
+  avg_hold_h: number; best_month_pct: number | null; worst_month_pct: number | null; positive_months: number; months: number;
+  from: number | null; to: number | null; elapsed_ms?: number; bars?: number;
+};
+export type BtTrade = {
+  symbol: string; dir: "long" | "short"; t_setup: number; t_entry: number; t_exit: number; entry: number; stop: number; target: number;
+  exit: number; r: number; outcome: string; range_low: number; range_high: number; fvg: [number, number] | null;
+};
+export type BtMonteCarlo = {
+  runs: number; dd_actual_pct: number; dd_pct: number[]; p_dd_over_20: number; p_dd_over_30: number; dd_hist: [number, number][];
+  net_pct: number[]; loss_runs: number; fan: { k: number; actual: number; p5: number; p25: number; p50: number; p75: number; p95: number }[];
+};
+export type BtResult = {
+  engine: string; strategy: string; params: Record<string, unknown>; risk_pct: number; elapsed_ms: number; bars: number; load_s: number;
+  summary: BtStats; by_symbol: Record<string, BtStats>; in_sample: BtStats | null; out_sample: BtStats | null; split_at: number | null;
+  monthly: { m: string; pct: number; r: number; n: number }[]; equity: [number, number][]; monte_carlo: BtMonteCarlo | null;
+  trades: BtTrade[]; symbols: string[]; tf: string; period: [number, number];
+};
+export type BtJob = {
+  id: string; user_id: number; name: string; created_at: string; status: "queued" | "loading" | "running" | "done" | "error";
+  progress: number; message: string; settings: { strategy: string; symbols: string[]; tf: string; start: number; end: number;
+    params: Record<string, unknown>; risk_pct: number; split_at: number | null };
+  summary: BtStats | null; result?: BtResult | null;
+};
+export type ParamSpec = { label: string; type: "number" | "int" | "bool" | "choice"; default: number | boolean | string; min?: number; max?: number; step?: number; choices?: string[]; labels?: string[] };
+export type BtStrategy = {
+  name: string; about: string; params: Record<string, ParamSpec>;
+  /** multi-timeframe strategies: timeframe → warm-up days (the last one is the fill timeframe) */
+  tfs?: Record<string, number>; tf_label?: string; defaults?: { symbols: string[]; start: string; split: string };
+};
+export type BtMeta = { strategies: Record<string, BtStrategy>; timeframes: string[]; engine: boolean };
