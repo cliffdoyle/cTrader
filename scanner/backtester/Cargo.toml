@@ -1,0 +1,16 @@
+[package]
+name = "nova-bt"
+version = "0.1.0"
+edition = "2021"
+description = "Nova backtest engine: strategy simulation, statistics and Monte Carlo (JSON in, JSON out)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
