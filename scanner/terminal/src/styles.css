@@ -765,3 +765,35 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-row button { color: var(--dim); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; flex: none; }
 .tree-row button:hover { color: var(--text); background: var(--panel); }
+
+/* Automation (trading) */
+.page-msg { margin-bottom: 12px; }
+.ok-msg { color: var(--up); background: var(--up-soft); padding: 7px 10px; border-radius: 9px; cursor: pointer; }
+.auto-grid { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); }
+.card-head.pad, .pad { padding-left: 16px; padding-right: 16px; }
+.card-head.pad { padding-top: 12px; }
+.modal-grid.tight { padding: 4px 0 10px; }
+.trade-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.ghost-btn.go { color: var(--up); border-color: var(--up); }
+.ghost-btn.go:hover:not(:disabled) { background: var(--up-soft); }
+.day-bar { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.day-bar .row { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.meter { height: 6px; border-radius: 99px; background: var(--sunk2); overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--down); border-radius: 99px; transition: width 0.3s; }
+.signal-row, .log-row { display: flex; align-items: center; gap: 8px; padding: 7px 2px; border-top: 1px solid var(--line); font-size: 12.5px; min-width: 0; }
+.signal-row.done { opacity: 0.7; }
+.trade-log { max-height: 360px; overflow-y: auto; }
+.log-row.failed .grow, .log-row.rejected .grow, .log-row.error .grow, .log-row.halted .grow { color: var(--down); }
+.log-row.filled .grow { color: var(--up); }
+.field .hint { display: block; margin-top: 3px; font-style: normal; }
+/* order ticket */
+.modal.ticket { width: min(560px, 94vw); }
+.ticket-title { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; }
+.ticket-body { display: flex; flex-direction: column; gap: 10px; padding: 4px 16px 8px; }
+.ticket-body .modal-grid { padding: 4px 0; }
+.ticket-body .warn { display: flex; align-items: center; gap: 6px; }
+.primary-btn.buy { background: var(--up); color: #fff; }
+.primary-btn.sell { background: var(--down); color: #fff; }
+.primary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.sel-del.trade { color: var(--up); }
+@media (max-width: 900px) { .auto-grid { grid-template-columns: 1fr; } }

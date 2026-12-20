@@ -10,6 +10,7 @@ import { useTheme } from "./lib/theme";
 import { Login } from "./pages/Login";
 import { Members } from "./pages/Members";
 import { Soon } from "./pages/Soon";
+import { Automation } from "./pages/Automation";
 import { AlertsPage } from "./pages/Alerts";
 import { BacktestPage } from "./pages/Backtest";
 import { Toasts, useAlerts } from "./components/Alerts";
@@ -129,7 +130,7 @@ export default function App() {
       <Sidebar page={page} user={user} onLogout={logout} unread={al.unread} />
       <Toasts toasts={al.toasts} dismiss={al.dismiss} />
       <main className="content">
-        {page === "charts" && <Terminal symbols={symbols} quotes={quotes} ai={ai} />}
+        {page === "charts" && <Terminal symbols={symbols} quotes={quotes} ai={ai} admin={user.role === "admin"} />}
         {page === "admin" && user.role === "admin" && <Members me={user} />}
         {page === "backtest" && <BacktestPage id={sub} symbols={symbols} />}
         {page === "chart-lab" && <ChartLab symbols={symbols} />}
@@ -137,10 +138,7 @@ export default function App() {
           <Soon crumb="Portfolio" title="Portfolio" intro="Your strategies side by side — each market on its own timeframe and rules, combined into one portfolio."
             plan={["Portfolio mode: the markets/timeframes that survived validation, bundled", "Equity curve, drawdown, best and worst month", "Live tracking month by month"]} />
         )}
-        {page === "automation" && (
-          <Soon crumb="Automation" title="Automation" intro="Run a validated strategy on your own broker or prop-firm account."
-            plan={["Connect a cTrader account with trading permission (separate from the read-only data connection)", "Per-account risk, daily-loss and max-drawdown guards with a kill switch", "Every order logged; demo first"]} />
-        )}
+        {page === "automation" && <Automation user={user} />}
         {page === "journal" && (
           <Soon crumb="Journal" title="Journal" intro="Your trade history synced from your broker, with statistics at a glance."
             plan={["Read-only sync from cTrader", "Win rate, R multiples, best sessions and markets", "Notes and screenshots per trade"]} />

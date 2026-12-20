@@ -48,6 +48,29 @@ export type Quote = {
 
 export type Bar = { time: number; open: number; high: number; low: number; close: number; volume: number };
 
+/** Automation: the connected trading account (`/api/v2/trade/state`). */
+export type TradeSettings = {
+  enabled: boolean; account: string; max_risk_pct: number; daily_loss_pct: number; max_positions: number;
+  default_risk_pct: number; signals: "approve" | "off";
+};
+export type TradePosition = { id: number; symbol: string; side: "buy" | "sell"; volume: number; lots: number | null; entry: number | null;
+  sl: number | null; tp: number | null; opened: number; pnl: number; comment?: string };
+export type TradeOrder = { id: number; symbol: string; side: "buy" | "sell"; type: string; lots: number | null; price: number | null;
+  sl: number | null; tp: number | null; created: number };
+export type TradeSignal = { id: string; strategy: string; symbol: string; dir: "long" | "short"; t_entry: number; entry: number;
+  stop: number; target: number; created_at: string; expires_at: number; status: string; message: string };
+export type TradeLog = { id: number; t: string; kind: string; symbol: string | null; side: string | null; status: string; message: string };
+export type TradeState = {
+  settings: TradeSettings; allow_live: boolean; app_ready: boolean; connected: boolean; error?: string;
+  account?: { login: string; balance: number; equity: number; currency: string; leverage: number; live: boolean; broker: string } | null;
+  positions?: TradePosition[]; orders?: TradeOrder[];
+  day?: { start: number; start_equity: number; pnl: number; pct: number; limit_pct: number; halted: boolean };
+  signals: TradeSignal[]; log: TradeLog[]; runner: { t: number | null; status: string; message: string } | null;
+};
+export type TradePreview = { symbol: string; side: "buy" | "sell"; type: string; entry: number; sl: number; tp: number | null; volume: number;
+  lots: number; risk: number; risk_pct: number | null; risk_req: number | null; reward: number | null; rr: number | null; currency: string; bid: number; ask: number;
+  digits: number; ok: boolean; reasons: string[]; account: string };
+
 export type TF = "m1" | "m5" | "m15" | "m30" | "h1" | "h4" | "d1" | "w1";
 
 export type Highlight =

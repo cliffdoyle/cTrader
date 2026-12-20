@@ -1,8 +1,9 @@
 """Read-only cTrader Open API client (JSON over WebSocket) so the scanner can run without the cTrader desktop app.
 
 It answers the same call() interface as MCPClient for the two tools the scanner uses (get_server_time, get_trendbars).
-Only the view-only OAuth scope ("accounts") is requested, and only the read requests listed in ALLOWED_REQUESTS can be
-sent — there is no trading message anywhere in this module.
+This market-data connection only requests the view-only OAuth scope ("accounts") and can only send the read requests
+listed in ALLOWED_REQUESTS. Order placement lives in trading.py: a separate connection, token (scope "trading") and
+account that the admin connects and switches on explicitly.
 
 Credentials (environment variables, or KEY=VALUE lines in DATA_DIR/openapi.env):
   CTRADER_CLIENT_ID, CTRADER_CLIENT_SECRET   from https://openapi.ctrader.com/apps → Credentials
@@ -82,8 +83,10 @@ def read_env_file(path):
 
 
 class Credentials:
-    def __init__(self, env_file=None, token_file=None):
+    def __init__(self, env_file=None, token_file=None, scope=SCOPE, account_key="CTRADER_ACCOUNT_ID", env_tokens=True):
         self.env_file, self.token_file = env_file or ENV_FILE, token_file or TOKEN_FILE
+        self.scope, self.account_key, self.env_tokens = scope, account_key, env_tokens
+        self.pinned = ""  # account number chosen in the app (overrides the environment's)
         self.lock = threading.Lock()
         self.reload()
 
@@ -91,20 +94,23 @@ class Credentials:
         f = read_env_file(self.env_file)
         get = lambda k: os.environ.get(k) or f.get(k) or ""  # noqa: E731
         self.client_id, self.client_secret = get("CTRADER_CLIENT_ID"), get("CTRADER_CLIENT_SECRET")
-        self.account_login = get("CTRADER_ACCOUNT_ID")
+        self.account_login = self.pinned or get(self.account_key)
         self.redirect_uri = get("CTRADER_REDIRECT_URI") or "http://localhost:8765/oauth/callback"
         tok = json.loads(self.token_file.read_text(encoding="utf-8")) if self.token_file.exists() else {}
-        self.access_token = tok.get("access_token") or get("CTRADER_ACCESS_TOKEN")
-        self.refresh_token = tok.get("refresh_token") or get("CTRADER_REFRESH_TOKEN")
+        env = self.env_tokens  # the environment's tokens belong to the market-data (view-only) connection
+        self.access_token = tok.get("access_token") or (get("CTRADER_ACCESS_TOKEN") if env else "")
+        self.refresh_token = tok.get("refresh_token") or (get("CTRADER_REFRESH_TOKEN") if env else "")
         self.expires_at = int(tok.get("expires_at") or 0)  # unix seconds; 0 = unknown
 
     @property
     def app_ready(self):
         return bool(self.client_id and self.client_secret)
 
-    def authorize_url(self):
-        q = urllib.parse.urlencode({"client_id": self.client_id, "redirect_uri": self.redirect_uri, "scope": SCOPE, "product": "web"})
-        return f"{AUTH_URL}?{q}"
+    def authorize_url(self, state=None):
+        q = {"client_id": self.client_id, "redirect_uri": self.redirect_uri, "scope": self.scope, "product": "web"}
+        if state:
+            q["state"] = state
+        return f"{AUTH_URL}?{urllib.parse.urlencode(q)}"
 
     def needs_refresh(self, margin_s=3 * 86400):
         return bool(self.refresh_token) and self.expires_at > 0 and self.expires_at - time.time() < margin_s
@@ -166,6 +172,8 @@ def convert_trendbar(tb, digits):
 
 
 class OpenAPIClient:
+    allowed = ALLOWED_REQUESTS  # the market-data connection can only read; trading.TradingClient widens this
+
     def __init__(self, creds=None, timeout=30):
         self.creds = creds or Credentials()
         self.timeout = timeout
@@ -215,6 +223,7 @@ class OpenAPIClient:
                 ws.close()
             except Exception:  # noqa: BLE001 — closing a dead socket must never raise
                 pass
+            self._fail_pending(MCPUnavailable("Open API connection closed"))  # don't leave requests waiting for their timeout
 
     def request_reconnect(self):
         """Called from another thread (e.g. after new tokens were saved): reconnect before the next request."""
@@ -260,6 +269,13 @@ class OpenAPIClient:
                 q = self.pending.pop(msg.get("clientMsgId"), None)
             if q is not None:
                 q.put(msg)
+            try:
+                self._on_message(t, p)
+            except Exception:  # noqa: BLE001 — a handler bug must never kill the reader
+                log.exception("Open API message handler failed (payload %s)", t)
+
+    def _on_message(self, t, p):
+        """Every message other than spots/heartbeats, after it was routed (the trading client records executions)."""
 
     def _on_spot(self, p):
         name = self.names.get(int(p.get("symbolId", 0)))
@@ -318,8 +334,8 @@ class OpenAPIClient:
             return {**q, "m1": dict(self.live_m1[symbol]) if symbol in self.live_m1 else None} if q else None
 
     def _send(self, pt, payload, mid=None):
-        if pt not in ALLOWED_REQUESTS:
-            raise MCPError(f"Refused: payload type {pt} is not a read-only request")
+        if pt not in self.allowed:
+            raise MCPError(f"Refused: payload type {pt} is not allowed on this connection")
         mid = mid or uuid.uuid4().hex[:16]
         try:
             with self.send_lock:
@@ -348,7 +364,7 @@ class OpenAPIClient:
         t, p = msg.get("payloadType"), msg.get("payload") or {}
         if t in (ERROR_RES, COMMON_ERROR):
             raise OpenAPIError(p.get("errorCode"), p.get("description", ""), p.get("retryAfter"))
-        if t != expect:
+        if t not in (expect if isinstance(expect, tuple) else (expect,)):
             raise MCPError(f"Open API: expected payload {expect}, got {t}")
         return p
 

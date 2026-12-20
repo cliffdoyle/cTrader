@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine, ArrowUpToLine, BellPlus, ChevronDown, ChevronUp, ClipboardPaste, Copy, Eye, EyeOff, ListTree, Lock, Maximize,
-  MoveVertical, Pin, Redo2, RotateCcw, Settings2, Trash2, Undo2, Unlock, X,
+  MoveVertical, Pin, Redo2, RotateCcw, Send, Settings2, Trash2, Undo2, Unlock, X,
 } from "lucide-react";
 import { fmtPrice } from "../../lib/time";
 import { COLORS, type Drawing, type Kind } from "./drawings";
@@ -116,7 +116,9 @@ export function DrawToolbar({ ctl, tool, magnet, onMagnet, stay, onStay, hist, h
 }
 
 /** Floating bar of the selected drawing(s). */
-export function SelectionBar({ ctl, sel, onEdit, onAlert }: { ctl: DrawController; sel: Drawing[]; onEdit: (id: string) => void; onAlert?: (p: number) => void }) {
+export function SelectionBar({ ctl, sel, onEdit, onAlert, onTrade }: {
+  ctl: DrawController; sel: Drawing[]; onEdit: (id: string) => void; onAlert?: (p: number) => void; onTrade?: (d: Drawing) => void;
+}) {
   const one = sel.length === 1 ? sel[0] : null;
   const locked = sel.every((d) => d.locked);
   return (
@@ -133,6 +135,9 @@ export function SelectionBar({ ctl, sel, onEdit, onAlert }: { ctl: DrawControlle
       <button className="sel-del plain" title="Clone" onClick={() => ctl.clone(ids(sel))}><Copy size={15} /></button>
       {one && onAlert && (one.kind === "hline" || one.kind === "hray") && (
         <button className="sel-del bell" title="Alert when price crosses this line" onClick={() => onAlert(one.pts[0].p)}><BellPlus size={15} /></button>
+      )}
+      {one && onTrade && (one.kind === "long" || one.kind === "short") && (
+        <button className="sel-del trade" title="Trade this position (order ticket)" onClick={() => onTrade(one)}><Send size={15} /></button>
       )}
       <button className="sel-del" title="Delete (Del)" onClick={() => ctl.remove(ids(sel))}><Trash2 size={15} /></button>
     </div>

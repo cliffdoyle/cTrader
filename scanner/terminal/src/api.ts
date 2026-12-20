@@ -13,7 +13,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const res = await fetch(`/api/v2${path}`, {
     method,
     credentials: "same-origin",
-    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    headers: { "x-requested-with": "nova", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {

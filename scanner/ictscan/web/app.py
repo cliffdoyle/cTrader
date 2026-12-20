@@ -55,7 +55,8 @@ def create_app(store, scanner=None):
     hist_db = data_dir / "hist-m4h.db"  # one-year research history (46 markets); fallback when there is no Open API
     charts = ChartData(data_dir / "chart.db", store, getattr(scanner, "client", None),
                        hist=Store(hist_db) if hist_db.exists() else None)
-    app.include_router(create_router(store, scanner, accounts, charts))
+    router = create_router(store, scanner, accounts, charts)
+    app.include_router(router)
 
     @app.middleware("http")
     async def static_revalidate(request: Request, call_next):
@@ -138,8 +139,17 @@ def create_app(store, scanner=None):
         return RedirectResponse(creds.authorize_url())
 
     @app.get("/oauth/callback")
-    def oauth_callback(code: str = "", error: str = "", error_description: str = ""):
+    def oauth_callback(code: str = "", error: str = "", error_description: str = "", state: str = ""):
         from ..openapi import Credentials
+        if state.startswith("trade."):  # the trading account (Automation page), checked against the nonce it issued
+            back = "<p><a href='/app/#/automation'>Back to Automation</a></p>"
+            if error or not code:
+                return _page("Trading access not granted", f"<p>{html.escape(error_description or error or 'No code received.')}</p>{back}")
+            try:
+                router.desk.oauth_done(state, code)
+            except Exception as e:  # noqa: BLE001 — show the reason to the user
+                return _page("Could not connect the trading account", f"<p>{html.escape(str(e))}</p>{back}")
+            return RedirectResponse("/app/#/automation")
         if error or not code:
             return _page("Access not granted", f"<p>{html.escape(error_description or error or 'No authorisation code received.')}</p>"
                          "<p><a href='/oauth/start'>Try again</a></p>")

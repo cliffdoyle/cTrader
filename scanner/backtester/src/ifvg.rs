@@ -52,6 +52,7 @@ pub struct Params {
     pub asian_cost_mult: f64,
     pub max_hold: usize,     // 5m candles before an open trade is left out (still open at the data's end)
     pub swing_n: usize,
+    pub live: bool,          // live signals: a trade still running at the data's end is kept (outcome "open", r 0)
 }
 impl Default for Params {
     fn default() -> Self {
@@ -61,7 +62,7 @@ impl Default for Params {
             sweep_side: "any".into(), eq_tol_atr: 0.1, eq_lookback_h: 48, trigger_tf: "m5".into(), leg_hours: 3.0,
             stop: "inversion".into(), min_stop_atr: 0.0, target: "liquidity".into(), min_rr: 1.5, tp_on: "body".into(),
             liq_lookback_h: 240, max_trades_day: 2, max_losses_day: 2, stop_after_win: true, news: true, news_block_min: 30,
-            asian_cost_mult: 2.0, max_hold: 2016, swing_n: 2,
+            asian_cost_mult: 2.0, max_hold: 2016, swing_n: 2, live: false,
         }
     }
 }
@@ -134,6 +135,7 @@ struct Cand {
     tp: f64,
     r: f64,
     long: bool,
+    open: bool, // live mode: no exit yet
     // evidence (this side's orientation; converted to real prices in `run`)
     trig: Trig,
     tap: Tap,
@@ -534,7 +536,8 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                     }
                 }
                 let i5 = bisect_left_t(m5, t); // first 5m candle starting at/after the entry
-                if i5 == 0 || i5 >= m5.len() {
+                // live: an entry on the newest closed candle has no 5m candle after it yet
+                if i5 == 0 || i5 > m5.len() || (i5 == m5.len() && !p.live) {
                     continue;
                 }
                 let raw_stop = if p.stop == "leg" { tr.leg_low } else { tr.bar_low } - spread;
@@ -553,21 +556,24 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                 };
                 let c = cost * mult;
                 // an entry inside a 5m candle (1m–4m trigger): the rest of that candle is checked on 1m first
-                let early = m1w.iter().filter(|b| b.t >= t && b.t < m5[i5].t).find(|b| b.l <= stop || b.h >= tp);
-                let (k_exit, t_exit, r) = if let Some(b) = early {
-                    if b.l <= stop { (i5 - 1, b.e, -1.0 - c / risk) } else { (i5 - 1, b.e, (tp - entry - c) / risk) }
+                let next5 = if i5 < m5.len() { m5[i5].t } else { i64::MAX };
+                let early = m1w.iter().filter(|b| b.t >= t && b.t < next5).find(|b| b.l <= stop || b.h >= tp);
+                let (k_exit, t_exit, r, open) = if let Some(b) = early {
+                    if b.l <= stop { (i5 - 1, b.e, -1.0 - c / risk, false) } else { (i5 - 1, b.e, (tp - entry - c) / risk, false) }
                 } else {
                     let n = m5.len().min(i5 + p.max_hold).min(bisect_right_e(m5, end_t));
                     let ks = s.m5_lo.first_at_or_below(i5, n, stop);
                     let kt = s.m5_hi.first_at_or_below(i5, n, -tp);
                     match (ks, kt) {
-                        (Some(a), bb) if bb.map_or(true, |bb| a <= bb) => (a, m5[a].e, -1.0 - c / risk),
-                        (_, Some(bb)) => (bb, m5[bb].e, (tp - entry - c) / risk),
+                        (Some(a), bb) if bb.map_or(true, |bb| a <= bb) => (a, m5[a].e, -1.0 - c / risk, false),
+                        (_, Some(bb)) => (bb, m5[bb].e, (tp - entry - c) / risk, false),
+                        // live: still running at the end of the data (a signal to act on)
+                        _ if p.live && n >= m5.len() => (m5.len() - 1, i64::MAX, 0.0, true),
                         _ => continue, // still open at the end of the data
                     }
                 };
                 out.push(Cand {
-                    t_entry: t, t_exit, i_entry: i5 - 1, i_exit: k_exit, entry, stop, tp, r, long, trig: tr.clone(), tap,
+                    t_entry: t, t_exit, i_entry: i5 - 1, i_exit: k_exit, entry, stop, tp, r, long, open, trig: tr.clone(), tap,
                     window: if ny { "ny" } else { "asian" }, ws, we, bias_t: s.d1[k].t, liq_t,
                 });
             }
@@ -676,7 +682,9 @@ pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Param
             continue;
         }
         n_day += 1;
-        if c.r > 0.0 { wins += 1 } else { losses += 1 }
+        if !c.open {
+            if c.r > 0.0 { wins += 1 } else { losses += 1 }
+        }
         busy_until = c.t_exit;
         let sg = if c.long { 1.0 } else { -1.0 };
         let ev = evidence(&c, p);
@@ -687,13 +695,13 @@ pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Param
             dir: if c.long { "long".into() } else { "short".into() },
             t_setup: c.trig.sweep.t,
             t_entry: c.t_entry,
-            t_exit: c.t_exit,
+            t_exit: if c.open { 0 } else { c.t_exit },
             entry: c.entry * sg,
             stop: c.stop * sg,
             target: c.tp * sg,
-            exit: if c.r > 0.0 { c.tp * sg } else { c.stop * sg },
+            exit: if c.open { c.entry * sg } else if c.r > 0.0 { c.tp * sg } else { c.stop * sg },
             r: c.r,
-            outcome: if c.r > 0.0 { "target".into() } else { "stop".into() },
+            outcome: if c.open { "open".into() } else if c.r > 0.0 { "target".into() } else { "stop".into() },
             range_low: if zone.is_null() { (c.entry * sg).min(c.stop * sg) } else { num(&zone["lo"]) },
             range_high: if zone.is_null() { (c.entry * sg).max(c.stop * sg) } else { num(&zone["hi"]) },
             fvg: Some([num(&gap["lo"]), num(&gap["hi"])]),

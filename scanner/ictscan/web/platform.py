@@ -22,6 +22,9 @@ from ..chartdata import TF_SEC
 from ..shots import SIZES as SHOT_SIZES, Shots
 from ..lab import Lab
 from ..config import ALERT_SETUPS, DASH_PASSWORD, DASH_USER, M4H_SYMBOLS, SYMBOLS
+from ..signals import SignalRunner
+from ..trading import TradeDesk
+from .trading_api import add_trading_routes
 
 COOKIE = "tsid"
 NY = ZoneInfo("America/New_York")
@@ -543,5 +546,19 @@ def create_router(store, scanner, accounts: Accounts, charts):
         own_backtest(request, bid)
         accounts.delete_backtest(bid)
         return {"ok": True}
+
+    # --- trading (admin): one connected cTrader account behind risk guards + IFVG signals awaiting approval ---
+    def notify(title, symbol=None):
+        for a in accounts.admins():
+            accounts.notify(a["id"], symbol, "Trading", title)
+
+    desk = TradeDesk(accounts.path, notify)
+    desk.start_watch()
+    runner = SignalRunner(desk, charts) if client is not None and hasattr(client, "trendbars") else None
+    if runner is not None:
+        runner.start()
+    add_trading_routes(r, need, desk, runner, session_user=lambda req: accounts.user_for(req.cookies.get(COOKIE)),
+                       password_set=bool(DASH_PASSWORD))
+    r.desk = desk
 
     return r

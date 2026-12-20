@@ -11,6 +11,16 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-21: **Automation (order placement) built**, user-authorised ("go ahead", demo first, phases 1+2, IFVG signals,
+  max risk 3 %/trade, daily loss 6 %). Open API trading messages verified from help.ctrader.com: NewOrder 2106,
+  CancelOrder 2108, AmendPositionSLTP 2110, ClosePosition 2111, Trader 2121/2122, Reconcile 2124/2125, ExecutionEvent 2126
+  (types 2 accepted · 3 filled · 5 cancelled · 7 rejected …), OrderErrorEvent 2132, PositionUnrealizedPnL 2187/2188,
+  AccountDisconnect 2164; enums are numbers in JSON (MARKET 1, LIMIT 2, STOP 3; BUY 1, SELL 2; GTC 2). Volumes in cents
+  of a unit; MARKET orders take only relative SL/TP (1/100000 of price), pending orders absolute. OAuth scope `trading`;
+  symbol ids differ between demo and live servers (resolve by name per account). The Open API app's redirect URL on the
+  droplet is `https://scanner.zuristay.com/oauth/callback`. `nova-bt` IFVG got `params.live` (open trades kept) —
+  verified on 120 days of droplet NAS100 data: live off byte-identical (34 trades), cutting data at two real entries
+  (1797431100, 1797348420) returns exactly those trades as `open`.
 - 2026-12-21: **BTCUSD "lag" investigation (Nova, 1m).** Data is real: Pepperstone's BTCUSD CFD via the Open API spot
   feed (also on Sundays); bid ≈ $38 under Coinbase spot (spread ≈ $26) — it will not match TradingView's exchange feeds.
   Server quotes were 0.45 s old on average (max 4 s), `/quotes` 22 ms. Causes: the browser polled `/quotes` every 1 s

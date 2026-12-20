@@ -1,0 +1,288 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+from ictscan import signals as sigmod
+from ictscan.mcp import MCPUnavailable
+from ictscan.openapi import OpenAPIClient
+from ictscan.trading import (CLOSE_POSITION, LIMIT, MARKET, NEW_ORDER, STOP, OrderUnknown, TradeDesk, TradeError, TradingClient,
+                             trading_day, ticks)
+
+NY = ZoneInfo("America/New_York")
+
+
+class FakeClient:
+    """Stands in for TradingClient: a demo USD account with NAS100 (USD), GER40 (EUR) and EURUSD."""
+
+    def __init__(self, live=False, balance=10000.0):
+        self.creds = SimpleNamespace(access_token="tok", app_ready=True, pinned="", account_login="", reload=lambda: None)
+        self.info = {"account": "5550001", "live": live, "broker": "Pepperstone"}
+        self.symbols = {"NAS100": 1, "GER40": 2, "EURUSD": 3}
+        self.names = {v: k for k, v in self.symbols.items()}
+        self.prices = {"NAS100": (20000.0, 20001.0), "GER40": (18000.0, 18002.0), "EURUSD": (1.0999, 1.1001)}
+        self.balance, self.positions, self.orders, self.pnl = balance, [], [], {}
+        self.sent, self.closed, self.cancelled = [], [], []
+        self.on_event = None
+
+    def request_reconnect(self):
+        pass
+
+    def ensure_connected(self):
+        pass
+
+    def detail(self, sym):
+        return {"id": self.symbols[sym], "digits": 1 if sym != "EURUSD" else 5, "lot_units": 1.0 if sym != "EURUSD" else 100000.0,
+                "min": 10, "max": 1_000_000, "step": 10, "quote": {"NAS100": "USD", "GER40": "EUR", "EURUSD": "USD"}[sym]}
+
+    def price(self, sym):
+        return self.prices[sym]
+
+    def trader(self):
+        return {"login": self.info["account"], "balance": self.balance, "currency": "USD", "leverage": 100, "live": self.info["live"],
+                "broker": "Pepperstone"}
+
+    def reconcile(self):
+        return {"position": self.positions, "order": self.orders}
+
+    def unrealised(self):
+        return self.pnl
+
+    def order(self, payload):
+        self.sent.append(payload)
+        return {"executionType": 2, "order": {"orderId": 900 + len(self.sent)}, "position": {"positionId": 700 + len(self.sent)}}
+
+    def close_position(self, pid, volume):
+        self.closed.append((pid, volume))
+        return {"executionType": 3}
+
+    def cancel_order(self, oid):
+        self.cancelled.append(oid)
+        return {"executionType": 5}
+
+    def authorised_accounts(self):
+        return [{"login": "5550001", "live": False}]
+
+
+def position(pid, sym_id=1, side=1, volume=200):
+    return {"positionId": pid, "tradeData": {"symbolId": sym_id, "tradeSide": side, "volume": volume}, "price": 20000.0, "stopLoss": 19950.0}
+
+
+class DeskTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.client = FakeClient()
+        self.notes = []
+        self.desk = TradeDesk(str(Path(self.tmp.name) / "p.db"), lambda title, sym=None: self.notes.append(title), client=self.client)
+        self.desk.save_settings(1, {"account": "5550001"})
+        self.desk.save_settings(1, {"enabled": True})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_market_order_is_sized_from_risk_with_relative_sl_tp_on_the_price_grid(self):
+        res = self.desk.place(1, {"symbol": "NAS100", "side": "buy", "type": "market", "sl": 19951.0, "tp": 20101.03, "risk_pct": 1})
+        p = self.client.sent[-1]
+        # ask 20001 − SL 19951 = 50 points; 1 % of 10,000 = 100 USD → 2 units = 2.0 lots (volume 200)
+        self.assertEqual((p["orderType"], p["tradeSide"], p["volume"]), (MARKET, 1, 200))
+        self.assertEqual((p["relativeStopLoss"], p["relativeTakeProfit"]), (5_000_000, 10_000_000))  # 50.0 and 100.0 on a 0.1 grid
+        self.assertNotIn("stopLoss", p)
+        self.assertEqual((res["lots"], res["risk"], res["status"]), (2.0, 100.0, "accepted"))
+
+    def test_pending_orders_pick_limit_or_stop_from_the_entry_side(self):
+        self.desk.place(1, {"symbol": "NAS100", "side": "buy", "type": "pending", "entry": 19900, "sl": 19850, "tp": 20100})
+        self.desk.place(1, {"symbol": "NAS100", "side": "sell", "type": "pending", "entry": 19900, "sl": 19950})
+        a, b = self.client.sent
+        self.assertEqual((a["orderType"], a["limitPrice"], a["stopLoss"], a["takeProfit"]), (LIMIT, 19900, 19850, 20100))
+        self.assertEqual((b["orderType"], b["stopPrice"], b["stopLoss"]), (STOP, 19900, 19950))
+        self.assertNotIn("takeProfit", b)
+
+    def test_every_guard_refuses(self):
+        cases = [
+            ({"sl": None}, "stop loss"),
+            ({"sl": 20050}, "below the entry"),
+            ({"tp": 19000}, "above the entry"),
+            ({"risk_pct": 4}, "above the cap"),
+            ({"lots": 10, "risk_pct": None}, "above the cap"),  # 10 lots × 50 points = 500 USD > 3 % of 10,000
+        ]
+        for extra, msg in cases:
+            req = {"symbol": "NAS100", "side": "buy", "type": "market", "sl": 19951, "tp": 20200, "risk_pct": 1, **extra}
+            with self.assertRaisesRegex(TradeError, msg):
+                self.desk.place(1, req)
+        self.desk.save_settings(1, {"enabled": False})
+        with self.assertRaisesRegex(TradeError, "switched off"):
+            self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951})
+        self.assertEqual(self.client.sent, [])
+
+    def test_max_positions_and_duplicate_client_ids(self):
+        r1 = self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951, "client_id": "abc"})
+        r2 = self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951, "client_id": "abc"})
+        self.assertEqual(len(self.client.sent), 1)
+        self.assertTrue(r2["duplicate"])
+        self.assertEqual(r2["lots"], r1["lots"])
+        self.client.positions = [position(1), position(2), position(3)]
+        self.desk._state = (0.0, None)
+        with self.assertRaisesRegex(TradeError, "max 3"):
+            self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951})
+
+    def test_daily_loss_limit_halts_until_the_next_trading_day(self):
+        self.assertFalse(self.desk.state()["day"]["halted"])  # start equity 10,000 recorded
+        self.client.positions, self.client.pnl = [position(5)], {5: -650.0}  # −6.5 % ≥ the 6 % limit
+        st = self.desk.state(max_age=0)
+        self.assertTrue(st["day"]["halted"])
+        self.assertEqual(st["day"]["pct"], -6.5)
+        self.client.pnl = {5: 0.0}  # recovering does not lift the halt the same day
+        self.assertTrue(self.desk.state(max_age=0)["day"]["halted"])
+        with self.assertRaisesRegex(TradeError, "halted"):
+            self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951})
+        self.assertTrue(any("halted" in n for n in self.notes))
+
+    def test_risk_in_a_foreign_quote_currency_is_converted(self):
+        pv = self.desk.preview({"symbol": "GER40", "side": "sell", "sl": 18050.0, "risk_pct": 1})
+        # bid 18000 → SL 18050 = 50 EUR per unit × 1.1 USD = 55 USD per unit; 100 USD → 1.8 units → volume 180
+        self.assertEqual(pv["volume"], 180)
+        self.assertAlmostEqual(pv["risk"], 99.0, places=6)
+        del self.client.symbols["EURUSD"]
+        with self.assertRaisesRegex(TradeError, "conversion"):
+            self.desk.preview({"symbol": "GER40", "side": "sell", "sl": 18050.0})
+
+    def test_live_accounts_are_blocked(self):
+        self.client.info["live"] = True
+        self.desk._state = (0.0, None)
+        with self.assertRaisesRegex(TradeError, "Live accounts are blocked"):
+            self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951})
+        self.desk.save_settings(1, {"enabled": False})
+        with self.assertRaisesRegex(TradeError, "Live accounts are blocked"):
+            self.desk.save_settings(1, {"enabled": True})
+
+    def test_kill_switch_turns_trading_off_and_flattens(self):
+        self.client.positions = [position(5, volume=300)]
+        self.client.orders = [{"orderId": 77, "orderType": LIMIT, "tradeData": {"symbolId": 1, "tradeSide": 1, "volume": 100},
+                               "limitPrice": 19900.0}]
+        self.desk._state = (0.0, None)
+        res = self.desk.kill(1)
+        self.assertEqual((self.client.cancelled, self.client.closed, res["errors"]), ([77], [(5, 300)], []))
+        self.assertFalse(self.desk.settings()["enabled"])
+
+    def test_signal_approval_places_the_trade_or_expires_when_price_ran(self):
+        base = {"strategy": "ifvg", "symbol": "NAS100", "t_entry": 1, "expires_at": 2 ** 40, "target": 20200.0}
+        self.desk.add_signal({**base, "id": "s1", "dir": "long", "entry": 19990.0, "stop": 19940.0})
+        self.assertFalse(self.desk.add_signal({**base, "id": "s1", "dir": "long", "entry": 19990.0, "stop": 19940.0}))
+        res = self.desk.approve(1, "s1")  # ask 20001 is 11 points (0.22R) above the entry: still fine
+        self.assertEqual(self.client.sent[-1]["relativeStopLoss"], 6_100_000)  # stop kept at the signal's 19940
+        self.assertEqual(res["status"], "accepted")
+        self.desk.add_signal({**base, "id": "s2", "dir": "long", "entry": 19960.0, "stop": 19940.0})
+        with self.assertRaisesRegex(TradeError, "0.5R"):
+            self.desk.approve(1, "s2")  # 41 points above a 20-point risk
+        self.assertEqual({s["id"]: s["status"] for s in self.desk.signals()}, {"s1": "approved", "s2": "expired"})
+
+    def test_fills_and_closes_from_the_broker_are_logged_and_notified(self):
+        self.desk._on_event(2126, {"executionType": 3, "order": {"orderId": 1, "tradeData": {"symbolId": 1, "tradeSide": 1}},
+                                   "deal": {"executionPrice": 20001.0, "closePositionDetail": {"grossProfit": -5012, "swap": 0,
+                                                                                               "commission": -100, "moneyDigits": 2}}})
+        self.assertIn("NAS100 buy filled @ 20001.0 · closed -51.12", self.notes)
+        self.assertEqual(self.desk.entries(1)[0]["status"], "filled")
+
+    def test_a_lost_answer_is_never_reported_as_failed(self):
+        def lost(payload):
+            self.client.sent.append(payload)
+            if "#found" in payload["comment"]:  # the order did reach the account
+                self.client.positions = [{**position(9), "tradeData": {**position(9)["tradeData"], "comment": payload["comment"]}}]
+            raise MCPUnavailable("no response")
+        self.client.order = lost
+        res = self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951, "client_id": "found"})
+        self.assertEqual((res["status"], res["position_id"]), ("confirmed", 9))
+        self.client.positions = []
+        with self.assertRaises(OrderUnknown):
+            self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951, "client_id": "gone"})
+        again = self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951, "client_id": "gone"})
+        self.assertEqual((again["status"], again["duplicate"], len(self.client.sent)), ("unknown", True, 2))  # not resent
+
+    def test_a_refused_order_may_be_retried_with_the_same_client_id(self):
+        self.client.order = mock.Mock(side_effect=[TradeError("Order refused: NOT_ENOUGH_MONEY"),
+                                                   {"executionType": 2, "order": {"orderId": 5}}])
+        with self.assertRaisesRegex(TradeError, "NOT_ENOUGH_MONEY"):
+            self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951, "client_id": "x1"})
+        self.assertEqual(self.desk.place(1, {"symbol": "NAS100", "side": "buy", "sl": 19951, "client_id": "x1"})["status"], "accepted")
+
+
+class TradingApiTests(unittest.TestCase):
+    def app(self, password_set=True, session=True):
+        from fastapi import APIRouter, FastAPI
+        from ictscan.web.trading_api import add_trading_routes
+        admin = {"id": 1, "role": "admin"}
+        self.desk = mock.Mock()
+        self.desk.kill.return_value = {"errors": []}
+        r = APIRouter(prefix="/api/v2")
+        add_trading_routes(r, lambda req, admin_only=False, **k: admin, self.desk, session_user=lambda req: admin if session else None,
+                           password_set=password_set)
+        app = FastAPI()
+        app.include_router(r)
+        return app
+
+    def test_posts_need_the_terminal_header_a_same_host_origin_a_session_and_a_password(self):
+        from test_smt import asgi
+        ok = {"x-requested-with": "nova", "host": "scanner.example", "origin": "https://scanner.example"}
+        self.assertEqual(asgi(self.app(), "POST", "/api/v2/trade/kill", {"host": "scanner.example"})["status"], 403)  # plain form post
+        self.assertEqual(asgi(self.app(), "POST", "/api/v2/trade/kill", {**ok, "origin": "https://evil.example"})["status"], 403)
+        self.assertEqual(asgi(self.app(session=False), "POST", "/api/v2/trade/kill", ok)["status"], 403)  # Basic auth only
+        self.assertEqual(asgi(self.app(password_set=False), "POST", "/api/v2/trade/kill", ok)["status"], 403)
+        self.desk.kill.assert_not_called()
+        self.assertEqual(asgi(self.app(), "POST", "/api/v2/trade/kill", ok)["status"], 200)
+        self.desk.kill.assert_called_once()
+
+
+class HelperTests(unittest.TestCase):
+    def test_trading_day_starts_at_17_new_york(self):
+        def at(*a):
+            return int(datetime(*a, tzinfo=NY).timestamp())
+        self.assertEqual(trading_day(at(2026, 12, 21, 16, 59)), at(2026, 12, 20, 17, 0))
+        self.assertEqual(trading_day(at(2026, 12, 21, 17, 0)), at(2026, 12, 21, 17, 0))
+
+    def test_relative_distances_sit_on_the_symbols_price_grid(self):
+        self.assertEqual(ticks(50.04, 1), 5_000_000)
+        self.assertEqual(ticks(0.001234, 5), 123)
+
+    def test_only_the_trading_connection_may_send_orders(self):
+        self.assertIn(NEW_ORDER, TradingClient.allowed)
+        self.assertIn(CLOSE_POSITION, TradingClient.allowed)
+        self.assertNotIn(NEW_ORDER, OpenAPIClient.allowed)
+        self.assertNotIn(CLOSE_POSITION, OpenAPIClient.allowed)
+
+
+class SignalRunnerTests(unittest.TestCase):
+    def test_fresh_open_trades_become_signals_once(self):
+        now = 1797431100 + 30
+        desk = mock.Mock()
+        desk.add_signal.side_effect = [True, False]
+        rows = [[1797431100 - 300 * i, 1, 2, 0.5, 1.5, 1] for i in range(200, 0, -1)]
+        charts = mock.Mock(history_batches=lambda sym, tf, a, b: iter([rows]))
+        out = {"trades": [
+            {"dir": "short", "t_entry": 1797431100, "entry": 26089.5, "stop": 26145.1, "target": 25952.5, "outcome": "open", "ev": {}},
+            {"dir": "long", "t_entry": 1797431100 - 3600, "entry": 1, "stop": 0, "target": 2, "outcome": "open"},  # too old
+            {"dir": "long", "t_entry": 1797431100 - 600, "entry": 1, "stop": 0, "target": 2, "outcome": "stop"}]}
+        run = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(out).encode(), stderr=b""))
+        with mock.patch.object(sigmod.subprocess, "run", run):
+            r = sigmod.SignalRunner(desk, charts, engine="nova-bt")
+            first, second = r.run_once(now), r.run_once(now)
+        self.assertEqual([s["id"] for s in first], ["ifvg:NAS100:short:1797431100"])
+        self.assertEqual(second, [])
+        self.assertEqual(desk.notify.call_count, 1)
+        req = json.loads(run.call_args_list[0].kwargs["input"])
+        self.assertTrue(req["params"]["live"])
+        self.assertTrue(all(b[0] + 300 <= now for b in req["markets"][0]["tfs"]["m5"]))  # closed candles only
+
+    def test_windows(self):
+        def at(h, m):
+            return int(datetime(2026, 12, 21, h, m, tzinfo=NY).timestamp())
+        self.assertTrue(sigmod.in_window(at(9, 0)))
+        self.assertTrue(sigmod.in_window(at(21, 30)))
+        self.assertFalse(sigmod.in_window(at(14, 0)))
+
+
+if __name__ == "__main__":
+    unittest.main()

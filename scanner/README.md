@@ -15,8 +15,9 @@ It never places orders.
 
 ## Run on a server (cTrader Open API, no desktop app)
 Set `ICTSCAN_SOURCE=openapi` and the scanner reads candles from the cTrader Open API (JSON over WebSocket,
-`ictscan/openapi.py`) instead of the desktop app, so it can run 24/7 on a Linux server. It is read-only: only the
-view scope (`accounts`) is requested and only read messages can be sent.
+`ictscan/openapi.py`) instead of the desktop app, so it can run 24/7 on a Linux server. The market-data connection is
+read-only: only the view scope (`accounts`) is requested and only read messages can be sent (order placement is the
+separate, admin-only Automation connection below).
 1. Register an app at <https://openapi.ctrader.com/apps> (view permission only) and add the redirect URL
    `http://localhost:8765/oauth/callback` (and/or `https://<your-domain>/oauth/callback`).
 2. Put `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET` and `CTRADER_ACCOUNT_ID` in `openapi.env` in the data folder (or the
@@ -109,8 +110,31 @@ the app into `ictscan/web/terminal/`, which FastAPI serves at `/app/` (commit th
 - Chart: timeframes 1m–W, NY-time axis, volume, EMA 20/50/200, previous-day high/low; tools trend, ray, horizontal line/ray,
   vertical line, rectangle, Fib (0.25 … 0.79 with the OTE band and 0.75 highlighted), long/short position, text, measure;
   magnet, drag/resize, colours, Delete/Esc, screenshot, full screen. Position size calculator uses the broker contract size
-  and converts the quote currency to USD with live quotes. Portfolio, Backtests, Live trades, Journal and Alerts pages are
-  placeholders for the next phase.
+  and converts the quote currency to USD with live quotes. Portfolio, Journal and News pages are placeholders for the next
+  phase.
+
+## Automation — trading on one connected account (`trading.py`, `signals.py`, 2026-12-21)
+The market-data connection stays view-only. Trading is a **separate** Open API connection, token (scope `trading`,
+`DATA_DIR/openapi-trade-tokens.json`) and account, admin only, off until switched on:
+- **Connect:** Automation page → "Connect cTrader account" (OAuth with a one-time `state` nonce `trade.…`, same
+  `/oauth/callback`) → choose the account (live accounts are blocked unless `ICTSCAN_TRADE_ALLOW_LIVE=1`) → Switch on.
+- **Guards (server, `TradeDesk`):** stop loss on every order; risk at the stop ≤ max risk per trade (% of balance, default
+  3, ceiling 5) using the quote → deposit rate from the account's own quotes (no rate = refused); daily loss limit (equity
+  vs the first look after 17:00 New York, default 6 %, ceiling 10) halts new orders until the next trading day; max open
+  positions + pending orders (3); one order per client id; kill switch = switch off, cancel all orders, close all
+  positions. A watch thread looks at the account every minute while trading is on. Everything goes to `trade_log`
+  (platform.db) and fills/closes/halts to the admin's alert feed.
+- **Order ticket (Nova):** select a long/short drawing → ▶ Trade → market now (relative SL/TP from the price the size was
+  measured on, on the symbol's price grid) or at the drawn entry (limit or stop picked from the side of the market, absolute
+  SL/TP, GTC); size from the risk % (`/trade/preview`), Confirm sends `/trade/order`.
+- **Semi-auto signals (IFVG NAS100):** once a minute in the IFVG windows `SignalRunner` sends the last 2–90 days of closed
+  candles to `nova-bt` with `params.live = true` (an `open` trade = entry on the newest closed candle; with `live` off the
+  engine's output is byte-identical) using the best tested parameters (job 6c3a0131f8c3). A fresh open trade becomes a
+  pending signal for 10 min (admin feed notification); Approve = market order with its stop/target at the default risk,
+  refused if price already ran > 0.5R or past the stop/target. Nothing is ever placed without that click.
+- API (`web/trading_api.py`, admin): `GET /api/v2/trade/state`, `POST /trade/connect | settings | preview | order | kill`,
+  `GET /trade/accounts`, `POST /trade/positions/{id}/close | amend`, `/trade/orders/{id}/cancel`,
+  `/trade/signals/{id}/approve | reject`.
 
 ## Nova chart (`chart/`, Rust, 2026-12-20 — phases 0, 1, 2, 3 (ICT overlays), 4-lite, 5)
 One renderer for the browser chart and the server-side backtest screenshots (plan: session plan.md). Crate

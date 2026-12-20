@@ -13,7 +13,7 @@ import { AIReviewPanel } from "../components/panels/AIReview";
 import { CommunityVote } from "../components/panels/CommunityVote";
 import { TF_LABEL } from "../lib/time";
 
-export function Terminal({ symbols, quotes, ai }: { symbols: SymbolInfo[]; quotes: Record<string, Quote>; ai: AIStatus | null }) {
+export function Terminal({ symbols, quotes, ai, admin }: { symbols: SymbolInfo[]; quotes: Record<string, Quote>; ai: AIStatus | null; admin?: boolean }) {
   const [symbol, setSymbol] = useState(() => localStorage.getItem("nova.sym") || "NAS100");
   const [tf, setTf] = useState<TF>(() => (localStorage.getItem("nova.tf") as TF) || "m15");
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
@@ -112,7 +112,7 @@ export function Terminal({ symbols, quotes, ai }: { symbols: SymbolInfo[]; quote
   );
   const panelProps = {
     sym, tf, setTf, quote: quotes[sym.symbol], highlight, onSelection, onDrawings,
-    aiOpen, onAI: () => setAiOpen((v) => !v), alerts, onAlertAt: alertAt, headExtra: engineToggle,
+    aiOpen, onAI: () => setAiOpen((v) => !v), alerts, onAlertAt: alertAt, headExtra: engineToggle, canTrade: admin,
     left: (
       <>
         <SymbolPicker symbols={symbols} quotes={quotes} current={sym} onPick={setSymbol} favs={favs} toggleFav={toggleFav} />

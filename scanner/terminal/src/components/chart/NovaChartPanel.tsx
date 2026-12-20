@@ -12,6 +12,7 @@ import type { Drawing } from "./drawings";
 import { DrawController, type NovaTool } from "./novaDrawings";
 import { ContextMenu, DrawToolbar, ObjectTree, SelectionBar, toolHint, type Ctx } from "./NovaDrawUI";
 import { DrawingSettings } from "./DrawingSettings";
+import { OrderTicket } from "./OrderTicket";
 
 const TFS: TF[] = ["m1", "m5", "m15", "m30", "h1", "h4", "d1", "w1"];
 const TF_SHORT: Record<TF, string> = { m1: "1m", m5: "5m", m15: "15m", m30: "30m", h1: "1h", h4: "4h", d1: "1d", w1: "1w" };
@@ -98,12 +99,15 @@ type Props = {
   onAI: () => void;
   alerts?: PriceAlert[];
   onAlertAt?: (price: number) => void;
+  /** Admin with trading: long/short drawings get a Trade button (order ticket). */
+  canTrade?: boolean;
 };
 
 /** Terminal chart on the Nova engine (Rust → WebAssembly): styles, scales, panes, interaction, live data (phase 1)
  * and drawing tools (phase 2 — rendered and hit-tested in Rust, interaction in `novaDrawings.ts`). */
-export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSelection, onDrawings, left, headExtra, overlay, bottomRight, aiOpen, onAI, alerts, onAlertAt }: Props) {
+export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSelection, onDrawings, left, headExtra, overlay, bottomRight, aiOpen, onAI, alerts, onAlertAt, canTrade }: Props) {
   const quote = useLiveQuote(sym.symbol, polled);
+  const [ticket, setTicket] = useState<Drawing | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const baseRef = useRef<HTMLCanvasElement>(null);
@@ -843,7 +847,11 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
           </div>
         )}
         {overlay}
-        {sel.length > 0 && !editId && <SelectionBar ctl={ctl} sel={sel} onEdit={setEditId} onAlert={onAlertAt} />}
+        {sel.length > 0 && !editId && <SelectionBar ctl={ctl} sel={sel} onEdit={setEditId} onAlert={onAlertAt} onTrade={canTrade ? setTicket : undefined} />}
+        {ticket && <OrderTicket d={ticket} sym={sym} onClose={() => setTicket(null)} onDone={(m) => {
+          setToast(m);
+          window.setTimeout(() => setToast(null), 4000);
+        }} />}
         {tree && !editId && <ObjectTree ctl={ctl} items={items} sel={sel} digits={sym.digits} onClose={() => setTree(false)} onEdit={setEditId} />}
         {editId && <DrawingSettings key={editId} ctl={ctl} id={editId} digits={sym.digits} left={dlgLeft} tf={tf} onClose={() => setEditId(null)} />}
         {toolHint(tool) && <div className="draw-hint">{toolHint(tool)}</div>}

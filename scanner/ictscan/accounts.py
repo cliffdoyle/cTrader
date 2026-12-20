@@ -254,6 +254,15 @@ class Accounts:
             return [dict(r) for r in c.execute("SELECT * FROM alert_events WHERE user_id=? AND id>? ORDER BY id DESC LIMIT ?",
                                                (uid, after_id, limit))]
 
+    def notify(self, uid, symbol, title, body, price=None):
+        """A notification in the member's alert feed that is not tied to a price alert (trading, signals)."""
+        with closing(self._conn()) as c, c:
+            return c.execute("INSERT INTO alert_events (user_id, alert_id, symbol, title, body, price, t) VALUES (?,?,?,?,?,?,?)",
+                             (uid, 0, symbol, title, body, price, now().isoformat())).lastrowid
+
+    def admins(self):
+        return [u for u in self.list() if u["role"] == "admin" and u["status"] == "active"]
+
     def seen(self, uid):
         with closing(self._conn()) as c:
             r = c.execute("SELECT scan_id, price_id FROM alert_seen WHERE user_id=?", (uid,)).fetchone()
