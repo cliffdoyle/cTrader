@@ -688,6 +688,12 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .menu-title { padding: 4px 9px 6px; font-size: 11px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .ind-menu { max-height: min(560px, 70vh); overflow-y: auto; min-width: 270px; }
 .ind-menu .menu-title { padding-top: 8px; text-transform: uppercase; letter-spacing: 0.05em; font-size: 10px; }
+.sess-row { display: flex; align-items: center; gap: 6px; padding: 4px 9px; font-size: 12.5px; }
+.sess-row.off { opacity: 0.5; }
+.sess-row label { display: inline-flex; align-items: center; gap: 7px; width: 118px; flex: none; cursor: pointer; }
+.sess-row label input { width: auto; accent-color: var(--ink); }
+.sess-row input[type="time"], .sess-row input[type="number"], .sess-row select { width: auto; height: 26px; padding: 0 6px; border-radius: 6px; font-size: 12px; }
+.sess-row input[type="number"] { width: 62px; }
 .ctx-bg { position: fixed; inset: 0; z-index: 80; }
 .menu.ctx-menu { position: fixed; z-index: 81; min-width: 230px; }
 .sel-del.plain:hover { color: var(--text); background: var(--sunk); }

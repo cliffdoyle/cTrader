@@ -11,6 +11,11 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-21: **Session boxes on the Nova chart** = Rust port (`scanner/chart/src/sessions.rs`) of the Sessions group of
+  `addons/tradingview/ICT Scanner Levels.pine` (Pine `Rec`/`sessBounds`/`tradingDay` incl. weekend → Monday, box /
+  label / tick / sweep-line rules, Pine transparency t → alpha (100−t)·255/100, 470-box history cap). Replaced the
+  first-round generic killzone bands + session H/L switches (they used NY 08:30–12:00; the indicator uses 07:30–11:30).
+  Verified on local NAS100 5m: "swept 11:30 / 05:10 / 03:00" labels, forming NY PM dashed. On by default (`nova.sess`).
 - 2026-12-20: **Nova default + phase 3 part 1 (ICT overlays).** New shared crate `scanner/ict` (nova-ict, no deps)
   with swings / structure (BOS-CHoCH events) / FVG life / equal levels / sessions / trading days; backtester now
   re-exports `swings`, `structure_state`, `ny_offset` from it — verified byte-identical JSON output vs the old binary

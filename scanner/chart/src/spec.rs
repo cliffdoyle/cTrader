@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::chart::drawings::{DrawState, Drawing, FibLevel, FibStyle, Kind, LabelH, LabelV, Pt};
 use crate::chart::ict::Ict;
+use crate::chart::sessions::Sessions;
 use crate::chart::{Chart, Overlay};
 use crate::series::{Pane, PaneKind, Series};
 use crate::theme::{rgb, Rgba};
@@ -303,11 +304,7 @@ pub struct IctJson {
     #[serde(default)]
     pub pw: bool,
     #[serde(default)]
-    pub sessions: bool,
-    #[serde(default)]
     pub eq: bool,
-    #[serde(default)]
-    pub killzones: bool,
     #[serde(default)]
     pub opens: bool,
 }
@@ -317,13 +314,60 @@ pub fn ict(j: IctJson) -> Ict {
     Ict {
         fvg: j.fvg, fvg_htf: j.fvg_htf, ifvg: j.ifvg, filled: j.filled, fvg_max: j.fvg_max.unwrap_or(d.fvg_max).clamp(1, 50),
         fvg_min_atr: j.fvg_min_atr.unwrap_or(d.fvg_min_atr).max(0.0), swings: j.swings, swing_n: j.swing_n.unwrap_or(d.swing_n).clamp(1, 10),
-        structure: j.structure, pd: j.pd, pw: j.pw, sessions: j.sessions, eq: j.eq, killzones: j.killzones, opens: j.opens,
+        structure: j.structure, pd: j.pd, pw: j.pw, eq: j.eq, opens: j.opens,
     }
 }
 
 pub fn set_ict_json(chart: &mut Chart, json: &str) -> Result<(), String> {
     let j: IctJson = serde_json::from_str(json).map_err(|e| e.to_string())?;
     chart.set_ict(ict(j));
+    Ok(())
+}
+
+/// One session window: on/off and New York "HH:MM" start / end.
+#[derive(Deserialize)]
+pub struct WindowJson {
+    #[serde(default = "yes")]
+    pub on: bool,
+    pub start: String,
+    pub end: String,
+}
+
+/// Session boxes (`chart::sessions::Sessions`): windows in the order Asia, London, NY AM, NY PM.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionsJson {
+    #[serde(default)]
+    pub on: bool,
+    #[serde(default)]
+    pub wins: Vec<WindowJson>,
+    pub days: Option<usize>,
+    #[serde(default)]
+    pub hist_days: i64,
+    #[serde(default = "yes")]
+    pub shade: bool,
+}
+
+/// "HH:MM" (or "HHMM") → minutes after midnight.
+fn minutes(s: &str) -> Option<i64> {
+    let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    (d.len() == 4).then(|| d[..2].parse::<i64>().ok().zip(d[2..].parse::<i64>().ok())).flatten().filter(|(h, m)| *h < 24 && *m < 60).map(|(h, m)| h * 60 + m)
+}
+
+pub fn sessions(j: SessionsJson) -> Sessions {
+    let mut s = Sessions { on: j.on, days: j.days.unwrap_or(1).clamp(1, 60), hist_days: j.hist_days.clamp(0, 400), shade: j.shade, ..Sessions::default() };
+    for (w, x) in s.wins.iter_mut().zip(j.wins) {
+        w.on = x.on;
+        if let (Some(a), Some(b)) = (minutes(&x.start), minutes(&x.end)) {
+            (w.start, w.end) = (a, b);
+        }
+    }
+    s
+}
+
+pub fn set_sessions_json(chart: &mut Chart, json: &str) -> Result<(), String> {
+    let j: SessionsJson = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    chart.set_sessions(sessions(j));
     Ok(())
 }
 
@@ -369,5 +413,16 @@ mod tests {
         let f = c.drawings.items[0].fib.clone().unwrap();
         assert_eq!((f.levels.len(), f.levels[1].on, f.levels[1].color, f.one, f.trend), (2, false, color("#b08d57"), false, false));
         assert_eq!((f.reverse, f.bg, f.bg_alpha, f.label_h, f.label_v, f.percent, f.prices, f.profile), (true, true, 0.2, LabelH::Right, LabelV::Middle, true, true, false));
+    }
+
+    #[test]
+    fn sessions_json_reads_times_and_keeps_defaults_for_bad_ones() {
+        let j: SessionsJson = serde_json::from_str(r#"{"on":true,"wins":[{"on":true,"start":"20:00","end":"02:00"},
+            {"on":false,"start":"0200","end":"0500"},{"start":"7:3","end":"11:30"}],"days":5,"histDays":92}"#).unwrap();
+        let s = sessions(j);
+        assert!(s.on && s.shade && s.days == 5 && s.hist_days == 92);
+        assert_eq!((s.wins[0].start, s.wins[0].end, s.wins[1].on), (1200, 120, false));
+        assert_eq!((s.wins[2].start, s.wins[2].end), (450, 690)); // "7:3" is not a time: the NY AM default stays
+        assert!(s.wins[3].on); // not sent: default
     }
 }

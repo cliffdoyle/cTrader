@@ -47,13 +47,20 @@ type Exports = {
   nc_magnet(c: number, l: number, y: number): number;
   nc_set_ict(c: number, p: number, len: number): number;
   nc_set_htf(c: number, tf: number, p: number, n: number): void;
+  nc_set_sessions(c: number, p: number, len: number): number;
+};
+
+/** Session boxes (port of the TradingView indicator's Sessions group) — see `scanner/chart/src/sessions.rs`.
+ * Windows in the order Asia, London, New York AM, New York PM; times "HH:MM" New York. */
+export type SessionsSettings = {
+  on: boolean; wins: { on: boolean; start: string; end: string }[]; days: number; histDays: number; shade: boolean;
 };
 
 /** ICT overlay switches — see `scanner/chart/src/ict.rs`. */
 export type IctSettings = {
   fvg?: boolean; fvgHtf?: number[]; ifvg?: boolean; filled?: boolean; fvgMax?: number; fvgMinAtr?: number;
   swings?: boolean; swingN?: number; structure?: boolean;
-  pd?: boolean; pw?: boolean; sessions?: boolean; eq?: boolean; killzones?: boolean; opens?: boolean;
+  pd?: boolean; pw?: boolean; eq?: boolean; opens?: boolean;
 };
 
 /** Chart styles, in the renderer's numbering. */
@@ -147,6 +154,11 @@ export class NovaChart {
   /** ICT overlays to compute and draw (FVG / IFVG, structure, liquidity, sessions). */
   setIct(s: IctSettings): boolean {
     return this.withStr(JSON.stringify(s), (p, len) => this.x.nc_set_ict(this.c, p, len) === 1);
+  }
+
+  /** Session boxes. */
+  setSessions(s: SessionsSettings): boolean {
+    return this.withStr(JSON.stringify(s), (p, len) => this.x.nc_set_sessions(this.c, p, len) === 1);
   }
 
   /** Higher-timeframe bars for the ICT overlays (an empty list removes that timeframe). */

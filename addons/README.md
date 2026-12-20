@@ -57,6 +57,10 @@ levels and the SMT panel). No feed key and no scanner connection are needed; it 
 3. Settings (gear on the indicator's name): Sessions, Levels and cycles, SMT and Look groups mirror the cTrader settings;
    **SMT compare** picks the indices and the three symbol fields choose the feed the SMT compares (default Pepperstone).
 
+The **Sessions** group is also built into the Nova Terminal chart (Rust port in `scanner/chart/src/sessions.rs`, same
+windows, labels, sweep lines, history and shading; Indicators menu → "Sessions · ICT kill zones"). Keep the two in step
+when the session rules change.
+
 Differences from the cTrader / MT5 add-ons:
 - Everything is computed by TradingView, so it keeps working when the scanner is down, but the values come from
   TradingView's candles (PEPPERSTONE matches; another feed shifts the prices slightly).

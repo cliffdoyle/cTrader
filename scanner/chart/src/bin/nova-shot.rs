@@ -18,7 +18,7 @@
 
 use nova_chart::text::{Fonts, Weight};
 use nova_chart::series::Style;
-use nova_chart::spec::{color, drawings_state, ict, overlay, pane, series, DrawStateJson, IctJson, LineSpec, Ov, PaneSpec};
+use nova_chart::spec::{color, drawings_state, ict, overlay, pane, series, sessions, DrawStateJson, IctJson, LineSpec, Ov, PaneSpec, SessionsJson};
 use nova_chart::theme::{DARK, LIGHT};
 use nova_chart::{Bar, Chart};
 use serde::Deserialize;
@@ -71,6 +71,9 @@ struct Panel {
     ict: Option<IctJson>,
     #[serde(default)]
     htf: std::collections::BTreeMap<String, Vec<[f64; 6]>>,
+    /// Session boxes (`spec::SessionsJson`, the TradingView indicator's Sessions group).
+    #[serde(default)]
+    sessions: Option<SessionsJson>,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +131,9 @@ fn render_panel(p: Panel, w: f32, h: f32, dpr: f32, dark: bool) -> Chart {
     }
     if let Some(j) = p.ict {
         c.set_ict(ict(j));
+    }
+    if let Some(j) = p.sessions {
+        c.set_sessions(sessions(j));
     }
     if let Some(v) = p.view {
         c.fit_time(v.from, v.to, v.margin);

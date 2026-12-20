@@ -169,13 +169,21 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   FVGs of the chart timeframe and 1H / 4H / D (higher-timeframe gaps followed on the chart's own candles once the
   chart data starts, labelled "1H FVG"), the 5 newest open gaps per side (touched ones fainter), optional filled
   gaps, IFVGs (the other side's colour, outlined); swing markers (n = 3) and BOS / CHoCH (dashed level + tag);
-  previous day / week high-low, Asia (20:00–00:00) / London (02:00–05:00) / New York AM (08:30–12:00) highs and
-  lows and equal highs / lows (0.1 × ATR, last 48 h) — live levels run to the price axis with a tag, swept ones stop
-  faded at the sweep candle; killzone bands (Asia, London, NY AM, NY PM, last 5 days, ≤ 1h charts); day (17:00),
-  00:00 and week opens. Indicators menu sections Chart / ICT · imbalances / structure / liquidity / time (saved in
-  `nova.ind`); higher-timeframe bars (1H, 4H, D, W) are loaded only when a switch needs them and refreshed every
-  minute (`nc_set_htf`). `nova-shot` panels accept `ict` + `htf` too. Next in phase 3: standard indicators (SMA,
-  VWAP, ATR, RSI, MACD, Bollinger) in Rust, then news markers.
+  previous day / week high-low and equal highs / lows (0.1 × ATR, last 48 h) — live levels run to the price axis
+  with a tag, swept ones stop faded at the sweep candle; day (17:00), 00:00 and week opens. Indicators menu sections
+  Chart / ICT · imbalances / structure / liquidity (saved in `nova.ind`); higher-timeframe bars (1H, 4H, D, W) are
+  loaded only when a switch needs them and refreshed every minute (`nc_set_htf`). `nova-shot` panels accept `ict` +
+  `htf` too.
+- **Session boxes (2026-12-21)** — `chart/src/sessions.rs` is a Rust port of the Sessions group of our TradingView
+  indicator `addons/tradingview/ICT Scanner Levels.pine` (same rules and colours): Asia 20:00–00:00, London
+  02:00–05:00, NY AM 07:30–11:30, NY PM 13:30–16:00 New York (editable; a start from 17:00 belongs to the next
+  trading day, weekend days roll to Monday), boxes from the chart's own candles; "Days with labels" (1–60: "ASIA  H …"
+  above, "L …" below, rows alternate), the latest day with open / close ticks (not on H1), "O … → C …" and dotted
+  high / low lines to the sweep ("· swept 07:50"), a dashed border while a session is forming; "History" (off / 1 /
+  3 / 6 months / 1 year) as plain boxes (≤ 470) plus session shading; charts up to 1H only. Indicators menu section
+  "Sessions · ICT kill zones" (on by default, saved in `nova.sess`); `nc_set_sessions`; `nova-shot` panels accept
+  `sessions`. It replaces the generic killzone bands / session high-low switches of the first ICT round. Next in
+  phase 3: standard indicators (SMA, VWAP, ATR, RSI, MACD, Bollinger) in Rust, then news markers.
 - Browser: `npm run wasm` (in `terminal/`) builds `--target wasm32-unknown-unknown --features wasm` (plain C-ABI
   exports in `wasm_api.rs`, no wasm-bindgen; with serde_json for layers ≈ 1 MB, 370 KB gzip) into
   `terminal/src/chart/nova/nova_chart.wasm`; `novaChart.ts` blits frames into a canvas, the crosshair is a cheap

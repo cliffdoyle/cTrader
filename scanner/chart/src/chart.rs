@@ -14,6 +14,8 @@ use crate::time::{civil_from_days, ny_local, trading_clock, DAY, MONTHS, WEEKDAY
 pub mod drawings;
 #[path = "ict.rs"]
 pub mod ict;
+#[path = "sessions.rs"]
+pub mod sessions;
 use drawings::DrawState;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +44,8 @@ pub enum Overlay {
     Marker { t: i64, p: f64, text: String, color: Rgba, below: bool },
     /// Text centred on a time, just above (or below) a price — BOS / CHoCH tags.
     Text { t: i64, p: f64, text: String, color: Rgba, above: bool },
+    /// Text starting at a time, sitting on (above) or hanging under (below) a price — session box labels.
+    Label { t: i64, p: f64, text: String, color: Rgba, above: bool, bold: bool },
 }
 
 impl nova_ict::Candle for Bar {
@@ -116,6 +120,8 @@ pub struct Chart {
     pub drawings: DrawState,
     /// ICT overlays (FVG / IFVG, structure, liquidity, sessions) computed from the bars — see `ict.rs`.
     ict: ict::Ict,
+    /// Session boxes (port of the TradingView indicator's Sessions group) — see `sessions.rs`.
+    sessions: sessions::Sessions,
     /// Higher-timeframe bars for the ICT overlays (timeframe seconds → bars).
     htf: Vec<(i64, Vec<Bar>)>,
     ict_ov: Vec<Overlay>,
@@ -173,7 +179,7 @@ impl Chart {
             w, h, dpr, bars: Vec::new(), tf_secs: 300, symbol: String::new(), digits: 2, spacing: 8.0, right_offset: 5.0,
             theme: LIGHT, overlays: Vec::new(), show_last: true, fade_after: None, title: String::new(), style: Style::Candles,
             mode: ScaleMode::Normal, inverted: false, auto_scale: true, session_breaks: true, legend: true, hover: None,
-            lines: Vec::new(), panes: Vec::new(), drawings: DrawState::default(), ict: ict::Ict::default(), htf: Vec::new(),
+            lines: Vec::new(), panes: Vec::new(), drawings: DrawState::default(), ict: ict::Ict::default(), sessions: sessions::Sessions::default(), htf: Vec::new(),
             ict_ov: Vec::new(), ict_dirty: false, pm, fonts: Fonts::new(), lo: 0.0, hi: 1.0, pct_base: 1.0, shown: Vec::new(),
             info: String::new(),
         }
@@ -199,6 +205,12 @@ impl Chart {
     /// ICT overlays to show (all off by default).
     pub fn set_ict(&mut self, ict: ict::Ict) {
         self.ict = ict;
+        self.ict_dirty = true;
+    }
+
+    /// Session boxes (off by default).
+    pub fn set_sessions(&mut self, s: sessions::Sessions) {
+        self.sessions = s;
         self.ict_dirty = true;
     }
 
@@ -558,7 +570,9 @@ impl Chart {
         self.shown = if self.style == Style::HeikinAshi { heikin_ashi(&self.bars) } else { Vec::new() };
         if self.ict_dirty {
             self.ict_dirty = false;
-            self.ict_ov = ict::build(self);
+            let mut ov = sessions::build(self);
+            ov.extend(ict::build(self));
+            self.ict_ov = ov;
         }
         self.autoscale();
         let (d, pw, ph, th_all) = (self.dpr, self.plot_w(), self.plot_h(), self.total_h());
@@ -1121,6 +1135,16 @@ impl Chart {
                     let tw = self.fonts.width(text, size, Weight::SemiBold);
                     let ty = if above { y - 4.0 * d } else { y + self.fonts.ascent(size, Weight::SemiBold) + 3.0 * d };
                     self.fonts.draw(&mut self.pm, text, x - tw / 2.0, ty, size, Weight::SemiBold, *color);
+                }
+                Overlay::Label { t, p, text, color, above, bold } if front => {
+                    let above = *above != self.inverted;
+                    let (x, y) = (self.x_at_time(*t) * d, self.y_of(*p) * d);
+                    if x > pw * d || y < -20.0 * d || y > (ph + 20.0) * d {
+                        continue;
+                    }
+                    let (size, wgt) = (11.0 * d, if *bold { Weight::SemiBold } else { Weight::Regular });
+                    let ty = if above { y - 3.0 * d } else { y + self.fonts.ascent(size, wgt) + 3.0 * d };
+                    self.fonts.draw(&mut self.pm, text, x, ty, size, wgt, *color);
                 }
                 _ => {}
             }

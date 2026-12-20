@@ -5,7 +5,7 @@ import type { Bar, Highlight, PriceAlert, Quote, SymbolInfo, TF } from "../../ty
 import { TF_SEC, bucket, fmtPrice, nyLocalToUnix, nyZoneTag } from "../../lib/time";
 import { ema } from "../../lib/indicators";
 import { PALETTE, useTheme, type Palette } from "../../lib/theme";
-import { NovaChart, STYLES, type ChartInfo, type IctSettings, type Layers, type Overlay, type ScaleMode } from "../../chart/nova/novaChart";
+import { NovaChart, STYLES, type ChartInfo, type IctSettings, type Layers, type Overlay, type ScaleMode, type SessionsSettings } from "../../chart/nova/novaChart";
 import type { Drawing } from "./drawings";
 import { DrawController, type NovaTool } from "./novaDrawings";
 import { ContextMenu, DrawToolbar, ObjectTree, SelectionBar, toolHint, type Ctx } from "./NovaDrawUI";
@@ -17,32 +17,38 @@ const EMA_COLORS: Record<number, string> = { 20: "#c9a23f", 50: "#4a7fb0", 200: 
 type Ind = {
   vol: boolean; swings: boolean; sessions: boolean; ema20: boolean; ema50: boolean; ema200: boolean; pdhl: boolean;
   fvg: boolean; fvgH1: boolean; fvgH4: boolean; fvgD1: boolean; ifvg: boolean; fvgFilled: boolean; bos: boolean;
-  pw: boolean; sess: boolean; eq: boolean; kz: boolean; opens: boolean;
+  pw: boolean; eq: boolean; opens: boolean;
 };
 const IND_DEFAULT: Ind = {
   vol: true, swings: true, sessions: true, ema20: false, ema50: false, ema200: false, pdhl: true,
   fvg: false, fvgH1: false, fvgH4: false, fvgD1: false, ifvg: false, fvgFilled: false, bos: false,
-  pw: false, sess: false, eq: false, kz: false, opens: false,
+  pw: false, eq: false, opens: false,
 };
 const IND_LABEL: Record<keyof Ind, string> = {
   vol: "Volume pane", swings: "Swing points", sessions: "Session breaks (17:00 NY)", ema20: "EMA 20", ema50: "EMA 50", ema200: "EMA 200",
   pdhl: "Previous day high / low", fvg: "FVG (chart timeframe)", fvgH1: "1H FVG", fvgH4: "4H FVG", fvgD1: "Daily FVG",
   ifvg: "Inverse FVG (IFVG)", fvgFilled: "Show filled FVGs", bos: "BOS / CHoCH", pw: "Previous week high / low",
-  sess: "Asia / London / NY highs & lows", eq: "Equal highs / lows", kz: "Killzones (Asia, London, NY AM / PM)", opens: "Day, midnight & week opens",
+  eq: "Equal highs / lows", opens: "Day, midnight & week opens",
 };
 /** Indicators menu sections; the ICT ones are computed in Rust by the code the backtest engine uses (`scanner/ict`). */
 const IND_GROUPS: [string, (keyof Ind)[]][] = [
   ["Chart", ["vol", "sessions", "ema20", "ema50", "ema200"]],
   ["ICT · imbalances", ["fvg", "fvgH1", "fvgH4", "fvgD1", "ifvg", "fvgFilled"]],
   ["ICT · structure", ["swings", "bos"]],
-  ["ICT · liquidity", ["pdhl", "pw", "sess", "eq"]],
-  ["ICT · time", ["kz", "opens"]],
+  ["ICT · liquidity", ["pdhl", "pw", "eq", "opens"]],
 ];
 const ictFrom = (ind: Ind): IctSettings => ({
   fvg: ind.fvg, fvgHtf: [ind.fvgH1 && 3600, ind.fvgH4 && 14400, ind.fvgD1 && 86400].filter((x): x is number => !!x),
-  ifvg: ind.ifvg, filled: ind.fvgFilled, swings: ind.swings, structure: ind.bos, pd: ind.pdhl, pw: ind.pw, sessions: ind.sess,
-  eq: ind.eq, killzones: ind.kz, opens: ind.opens,
+  ifvg: ind.ifvg, filled: ind.fvgFilled, swings: ind.swings, structure: ind.bos, pd: ind.pdhl, pw: ind.pw,
+  eq: ind.eq, opens: ind.opens,
 });
+/** Session boxes — the TradingView indicator's Sessions group (ICT kill zones, New York time). */
+const SESS_NAMES = ["Asia", "London", "New York AM", "New York PM"];
+const SESS_DEFAULT: SessionsSettings = {
+  on: true, days: 1, histDays: 0, shade: true,
+  wins: [{ on: true, start: "20:00", end: "00:00" }, { on: true, start: "02:00", end: "05:00" }, { on: true, start: "07:30", end: "11:30" }, { on: true, start: "13:30", end: "16:00" }],
+};
+const SESS_HISTORY: [string, number][] = [["Off", 0], ["1 month", 31], ["3 months", 92], ["6 months", 183], ["1 year", 366]];
 const PAGE = 1500;
 
 type View = { style: number; mode: ScaleMode; inverted: boolean; magnet: boolean; volH: number };
@@ -115,6 +121,8 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<ChartInfo | null>(null);
   const [ind, setInd] = useState<Ind>(() => loadJson("nova.ind", IND_DEFAULT));
+  const [sess, setSess] = useState<SessionsSettings>(() => loadJson("nova.sess", SESS_DEFAULT));
+  const setWin = (k: number, p: Partial<SessionsSettings["wins"][number]>) => setSess({ ...sess, wins: sess.wins.map((w, j) => (j === k ? { ...w, ...p } : w)) });
   const [view, setView] = useState<View>(() => loadJson("nova.view", VIEW_DEFAULT));
   const [menu, setMenu] = useState<"ind" | "style" | "goto" | null>(null);
   const [gotoVal, setGotoVal] = useState("");
@@ -455,6 +463,11 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
     relayer();
   }, [ind, view, ready, relayer, ctl]);
   useEffect(() => {
+    localStorage.setItem("nova.sess", JSON.stringify(sess));
+    chartRef.current?.setSessions(sess);
+    relayer();
+  }, [sess, ready, relayer]);
+  useEffect(() => {
     chartRef.current?.setDark(theme === "dark");
     relayer();
   }, [theme, relayer]);
@@ -751,6 +764,37 @@ export function NovaChartPanel({ sym, tf, setTf, quote, highlight, onSelection, 
                   ))}
                 </div>
               ))}
+              <div>
+                <div className="menu-title">Sessions · ICT kill zones (New York time)</div>
+                <label className="menu-item">
+                  <input type="checkbox" checked={sess.on} onChange={() => setSess({ ...sess, on: !sess.on })} />
+                  <span>Session boxes</span>
+                </label>
+                {sess.wins.map((w, k) => (
+                  <div key={k} className={`sess-row ${sess.on ? "" : "off"}`}>
+                    <label><input type="checkbox" checked={w.on} disabled={!sess.on} onChange={() => setWin(k, { on: !w.on })} /> {SESS_NAMES[k]}</label>
+                    <input type="time" value={w.start} disabled={!sess.on} onChange={(e) => e.target.value && setWin(k, { start: e.target.value })} />
+                    <span>–</span>
+                    <input type="time" value={w.end} disabled={!sess.on} onChange={(e) => e.target.value && setWin(k, { end: e.target.value })} />
+                  </div>
+                ))}
+                <div className={`sess-row ${sess.on ? "" : "off"}`} title="Trading days of session boxes with high / low labels (1-60). The latest day also gets open/close ticks and dotted high / low lines that stop where price swept them.">
+                  <span className="grow">Days with labels</span>
+                  <input type="number" min={1} max={60} value={sess.days} disabled={!sess.on}
+                    onChange={(e) => setSess({ ...sess, days: Math.min(60, Math.max(1, Math.round(+e.target.value) || 1)) })} />
+                </div>
+                <div className={`sess-row ${sess.on ? "" : "off"}`} title="Older sessions as plain boxes (no labels), from the chart's loaded candles.">
+                  <span className="grow">History (plain boxes)</span>
+                  <select value={sess.histDays} disabled={!sess.on} onChange={(e) => setSess({ ...sess, histDays: +e.target.value })}>
+                    {SESS_HISTORY.map(([l, d]) => <option key={d} value={d}>{l}</option>)}
+                  </select>
+                </div>
+                <label className="menu-item">
+                  <input type="checkbox" checked={sess.shade} disabled={!sess.on || !sess.histDays} onChange={() => setSess({ ...sess, shade: !sess.shade })} />
+                  <span>Shade session times in the history</span>
+                </label>
+                <button className="menu-item muted small" onClick={() => setSess(SESS_DEFAULT)}>Reset session times</button>
+              </div>
             </div>
           )}
         </div>

@@ -237,6 +237,13 @@ pub unsafe extern "C" fn nc_set_ict(c: *mut Chart, ptr: *const u8, len: usize) -
     spec::set_ict_json(&mut *c, s).is_ok() as u32
 }
 
+/// Session boxes as JSON (see `spec::SessionsJson`); returns 1 when it parsed.
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_sessions(c: *mut Chart, ptr: *const u8, len: usize) -> u32 {
+    let s = std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap_or("");
+    spec::set_sessions_json(&mut *c, s).is_ok() as u32
+}
+
 /// Higher-timeframe bars for the ICT overlays: `ptr` → `n` bars of 6 f64 (t, o, h, l, c, v); n = 0 removes them.
 #[no_mangle]
 pub unsafe extern "C" fn nc_set_htf(c: *mut Chart, tf_secs: f64, ptr: *const f64, n: usize) {

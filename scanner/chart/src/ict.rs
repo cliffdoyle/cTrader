@@ -1,10 +1,10 @@
 //! ICT overlays (phase 3): fair value gaps (chart timeframe and 1H / 4H / D) with their fill state and inversions
-//! (IFVG), swing points, BOS / CHoCH, liquidity (previous day / week high-low, Asia / London / New York session
-//! high-low, equal highs / lows — until swept), killzones and the day / midnight / week opens.
+//! (IFVG), swing points, BOS / CHoCH, liquidity (previous day / week high-low, equal highs / lows — until swept) and
+//! the day / midnight / week opens. Session boxes are the TradingView indicator's port in `sessions.rs`.
 //! Detection comes from the shared `nova-ict` crate, the same code the backtest engine trades on; this module only
 //! turns it into overlays. Rebuilt when the bars, the higher-timeframe bars or the settings change.
 
-use nova_ict::{equal_levels, fvgs, ny_days, sessions, structure, swept, swings, trading_day, trading_days, trading_week, trading_weeks, Fvg, FvgLife, Period, DAY};
+use nova_ict::{equal_levels, fvgs, ny_days, structure, swept, swings, trading_day, trading_days, trading_week, trading_weeks, Fvg, FvgLife, Period, DAY};
 
 use super::{Bar, Chart, Overlay};
 use crate::theme::{rgb, Rgba};
@@ -32,11 +32,8 @@ pub struct Ict {
     pub pd: bool,
     /// Previous week high / low.
     pub pw: bool,
-    /// Asia / London / New York session highs and lows.
-    pub sessions: bool,
     /// Equal highs / lows.
     pub eq: bool,
-    pub killzones: bool,
     /// Day (17:00), midnight (00:00) and week opens.
     pub opens: bool,
 }
@@ -45,7 +42,7 @@ impl Default for Ict {
     fn default() -> Self {
         Ict {
             fvg: false, fvg_htf: Vec::new(), ifvg: false, filled: false, fvg_max: 5, fvg_min_atr: 0.1, swings: false, swing_n: 3,
-            structure: false, pd: false, pw: false, sessions: false, eq: false, killzones: false, opens: false,
+            structure: false, pd: false, pw: false, eq: false, opens: false,
         }
     }
 }
@@ -54,14 +51,6 @@ const BULL: Rgba = rgb(0x08, 0x99, 0x81);
 const BEAR: Rgba = rgb(0xf2, 0x36, 0x45);
 const LIQ: Rgba = rgb(0x78, 0x7b, 0x86);
 const OPEN: Rgba = rgb(0x29, 0x62, 0xff);
-/// Sessions in New York minutes: Asia 20:00–00:00, London 02:00–05:00, New York AM 08:30–12:00 (the IFVG playbook's
-/// windows), New York PM 13:30–16:00 (killzones only).
-const SESSIONS: [(&str, &str, i64, i64, Rgba); 4] = [
-    ("Asia", "Asia", 20 * 60, 0, rgb(0x8c, 0x6b, 0xc2)),
-    ("London", "Lon", 2 * 60, 5 * 60, rgb(0x4a, 0x7f, 0xb0)),
-    ("New York AM", "NY", 8 * 60 + 30, 12 * 60, rgb(0xd9, 0x91, 0x3a)),
-    ("New York PM", "NY PM", 13 * 60 + 30, 16 * 60, rgb(0xc9, 0xa2, 0x3f)),
-];
 
 fn a(c: Rgba, alpha: u8) -> Rgba {
     Rgba { a: alpha, ..c }
@@ -181,16 +170,6 @@ pub fn build(c: &Chart) -> Vec<Overlay> {
     let intraday = tf < DAY;
     let last_t = bars[n - 1].t;
 
-    // killzones behind everything (intraday up to 1h, last 5 trading days)
-    if s.killzones && tf <= 3600 {
-        let since = c.bars.partition_point(|b| trading_day(b.t) < trading_day(last_t) - 4);
-        for (name, _, start, end, col) in SESSIONS {
-            for p in sessions(&bars[since..], start, end) {
-                out.push(Overlay::Band { t0: p.t0, t1: p.t1, fill: a(col, 18), label: Some(name.into()) });
-            }
-        }
-    }
-
     if s.fvg {
         fvg_boxes(&mut out, c, bars, tf, s);
     }
@@ -213,15 +192,6 @@ pub fn build(c: &Chart) -> Vec<Overlay> {
         if let Some((t0, hi, lo)) = previous(c, 7 * DAY, trading_weeks, trading_week) {
             level(&mut out, bars, tf, t0, hi, true, "PWH", LIQ);
             level(&mut out, bars, tf, t0, lo, false, "PWL", LIQ);
-        }
-    }
-    if s.sessions && tf < 4 * 3600 {
-        for (_, short, start, end, col) in &SESSIONS[..3] {
-            // the most recent finished occurrence
-            if let Some(p) = sessions(bars, *start, *end).into_iter().rev().find(|p| p.t1 <= last_t + tf) {
-                level(&mut out, bars, tf, p.t0, p.high, true, &format!("{short} H"), *col);
-                level(&mut out, bars, tf, p.t0, p.low, false, &format!("{short} L"), *col);
-            }
         }
     }
     if s.eq {
@@ -315,12 +285,11 @@ mod tests {
     fn nothing_by_default_and_each_switch_adds_its_overlays() {
         let mut c = chart(2000, 300);
         assert!(build(&c).is_empty());
-        let all = Ict { fvg: true, ifvg: true, swings: true, structure: true, pd: true, pw: true, sessions: true, eq: true, killzones: true, opens: true, ..Ict::default() };
+        let all = Ict { fvg: true, ifvg: true, swings: true, structure: true, pd: true, pw: true, eq: true, opens: true, ..Ict::default() };
         c.set_ict(all.clone());
         let ov = build(&c);
         assert!(count(&ov, |o| matches!(o, Overlay::Rect { label: None, .. })) > 0, "chart-timeframe FVGs");
         assert!(count(&ov, |o| matches!(o, Overlay::Rect { label: Some(l), .. } if l == "IFVG")) > 0, "IFVGs");
-        assert!(count(&ov, |o| matches!(o, Overlay::Band { .. })) >= 4, "killzones");
         assert!(count(&ov, |o| matches!(o, Overlay::Text { .. })) > 0, "BOS / CHoCH");
         assert!(count(&ov, |o| matches!(o, Overlay::Marker { .. })) > 10, "swings");
         // previous day high / low exist (as a live level or cut where it was swept)
