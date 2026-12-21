@@ -11,6 +11,10 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-21: **Live engine load on the droplet (1 vCPU, 2 GB):** first boot ~7.5 min (one-time catch-up of months-old
+  1m/5m gaps in chart.db at 4 history requests/s); warm boot ~80 s (CPU ~95 % for ~20 s); steady state ~5–8 % CPU, spikes
+  ~15 % on the minute scan (46 markets ≈ 220 ms), container 90–125 MB of 640 MB. No need to cut markets for load.
+  Day open = first 1m after 17:00 NY (the broker's forming D1 is missing early in the week). Commit 21529fd.
 - 2026-12-21: **Live IFVG engine replaces the old scanner.** Open API live trend bars verified on the droplet: after
   ProtoOASubscribeLiveTrendbarReq 2135 (`period` 1, per symbol, needs the spot subscription; res 2165) every spot event
   carries `trendbar: [{period, low, deltaOpen, deltaHigh, volume, utcTimestampInMinutes}]` — **no deltaClose** (close =
