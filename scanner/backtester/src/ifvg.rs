@@ -11,7 +11,7 @@
 //! 5. Stop beyond the inversion candle (or the leg's low), target the nearest untaken 1H swing high ≥ `min_rr`
 //!    (on the candle body by default). Exits on 5m; stop and target in one candle = stop.
 
-use crate::common::{aggregate, atr_py, bisect_left_t, bisect_right_e, index_at, mirror, ny_offset, swings, RangeMin, Swing};
+use crate::common::{aggregate, atr_py, bisect_left_t, bisect_right_e, index_at, mirror, ny_offset, structure_state, swings, RangeMin, Swing};
 use crate::types::{Bar, Trade};
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,7 @@ pub struct Params {
     pub entry_rule: String,
     pub require_sweep: bool, // reaction: trade only after a sweep (playbook mode always waits for one)
     pub min_grade: String,   // reaction: "A" (any) | "A+" (only setups whose leg swept liquidity)
+    pub h1_trend: bool,      // 1H FVGs count only while the 4H structure (last break) agrees with the bias side
 }
 impl Default for Params {
     fn default() -> Self {
@@ -69,7 +70,7 @@ impl Default for Params {
             stop: "inversion".into(), min_stop_atr: 0.0, target: "liquidity".into(), min_rr: 1.5, tp_on: "body".into(),
             liq_lookback_h: 240, max_trades_day: 2, max_losses_day: 2, stop_after_win: true, news: true, news_block_min: 30,
             asian_cost_mult: 2.0, max_hold: 2016, swing_n: 2, live: false, entry_rule: "playbook".into(), require_sweep: false,
-            min_grade: "A".into(),
+            min_grade: "A".into(), h1_trend: false,
         }
     }
 }
@@ -152,6 +153,8 @@ struct Cand {
     bias_t: i64,
     liq_t: Option<i64>,
     grade: &'static str, // reaction rule: "A+" (the leg swept liquidity) | "A"; "" in playbook mode
+    bias: (Bar, f64),    // yesterday's daily candle and the close before it (this side's orientation)
+    raw_stop: f64,       // the stop beyond the leg before the minimum-distance floor
 }
 
 struct Side<'a> {
@@ -496,14 +499,20 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
     let mut trigs: Vec<Trig> = Vec::new();
     for d in first_local..=last_local {
         let local_day = d * DAY;
-        for ny in [false, true] {
-            if (ny && p.windows == "asian") || (!ny && p.windows == "ny") {
-                continue;
-            }
-            let (ws, we) = if ny {
-                (ny_to_utc(local_day + 8 * H + 30 * 60), ny_to_utc(local_day + 12 * H))
-            } else {
-                (ny_to_utc(local_day + 20 * H), ny_to_utc(local_day + DAY))
+        // "all" = the whole trading day (17:00 → 17:00 New York) as one window; session levels are only those that
+        // exist at its start (the day's own Asian range is not a marked level then)
+        let kinds: &[&str] = match p.windows.as_str() {
+            "all" => &["day"],
+            "asian" => &["asian"],
+            "ny" => &["ny"],
+            _ => &["asian", "ny"],
+        };
+        for &kind in kinds {
+            let ny = kind == "ny";
+            let (ws, we) = match kind {
+                "ny" => (ny_to_utc(local_day + 8 * H + 30 * 60), ny_to_utc(local_day + 12 * H)),
+                "day" => (ny_to_utc(local_day - 7 * H), ny_to_utc(local_day + 17 * H)),
+                _ => (ny_to_utc(local_day + 20 * H), ny_to_utc(local_day + DAY)),
             };
             let (ws_i, jb0) = (bisect_left_t(m5, ws), bisect_left_t(tb, ws));
             // live: a window with closed 1m candles counts before its first 5m candle closes (1m triggers fire at once)
@@ -543,7 +552,12 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                 scan_tf(tb, s.tb_secs, jb0, we, &lv, leg_n, gate, &mut trigs);
             }
             let since = if p.tap_since == "window" { ws } else { ds };
-            let mult = if ny { 1.0 } else { p.asian_cost_mult };
+            let mult_at = |t: i64| match kind {
+                "ny" => 1.0,
+                // whole day: Asian-hours spreads from the 17:00 roll-over to 02:00 New York
+                "day" => if !(2..17).contains(&((t + ny_offset(t)).rem_euclid(DAY) / H)) { p.asian_cost_mult } else { 1.0 },
+                _ => p.asian_cost_mult,
+            };
             for tr in &trigs {
                 let t = tr.t;
                 // news, 2. level tap, stop, target
@@ -609,7 +623,7 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                         None => continue,
                     }
                 };
-                let c = cost * mult;
+                let c = cost * mult_at(t);
                 // an entry inside a 5m candle (1m–4m trigger): the rest of that candle is checked on 1m first
                 let next5 = if i5 < m5.len() { m5[i5].t } else { i64::MAX };
                 let early = m1w.iter().filter(|b| b.t >= t && b.t < next5).find(|b| b.l <= stop || b.h >= tp);
@@ -629,7 +643,7 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                 };
                 out.push(Cand {
                     t_entry: t, t_exit, i_entry: i5 - 1, i_exit: k_exit, entry, stop, tp, r, long, open, trig: tr.clone(), tap,
-                    window: if ny { "ny" } else { "asian" }, ws, we, bias_t: s.d1[k].t, liq_t, grade,
+                    window: kind, ws, we, bias_t: s.d1[k].t, liq_t, grade, bias: (s.d1[k], s.d1[k - 1].c), raw_stop,
                 });
             }
         }
@@ -661,6 +675,12 @@ fn evidence(c: &Cand, p: &Params) -> serde_json::Value {
     if !c.grade.is_empty() {
         ev["grade"] = c.grade.into();
         ev["rule"] = "reaction".into();
+        // the numbers each rule was checked with (real prices)
+        let (b, pc) = c.bias;
+        ev["bias"] = serde_json::json!({"o": b.o * sg, "c": b.c * sg, "h": if c.long { b.h } else { -b.l }, "l": if c.long { b.l } else { -b.h },
+                                        "prev_c": pc * sg, "body": (b.c - b.o).abs() / (b.h - b.l).max(1e-12)});
+        ev["stop_rule"] = serde_json::json!({"leg": c.raw_stop * sg, "floored": (c.stop - c.raw_stop).abs() > 1e-9, "min_atr": p.min_stop_atr,
+                                             "rr": (c.tp - c.entry) / (c.entry - c.stop).max(1e-12), "min_rr": p.min_rr});
     }
     ev
 }
@@ -692,7 +712,20 @@ fn with_side<R>(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &
         l => [("h1", &h1s[..]), ("h4", &h4s[..]), ("d1", &d1s[..])].into_iter().filter(|(n, _)| l.contains(n)).collect(),
     };
     for (name, htf) in &tfs {
+        let from = tp_list.len();
         taps(htf, name, &m5s, &m5_lo, max_age, p.zone_min_atr, &mut tp_list);
+        if *name == "h1" && p.h1_trend {
+            // 1H gaps only "with the trend": the 4H structure after its last closed candle before the tap is bullish
+            // (this side's orientation; swings are confirmed before they count, so no look-ahead)
+            let (hs, ls) = swings(&h4s, p.swing_n);
+            let st = structure_state(&h4s, &hs, &ls);
+            let mut new = tp_list.split_off(from);
+            new.retain(|x| {
+                let i = index_at(&h4s, x.t);
+                i >= 0 && st[i as usize] == 1
+            });
+            tp_list.extend(new);
+        }
     }
     tp_list.sort_by_key(|x| x.t);
     let tb_secs = if p.trigger_tf == "m15" { 900 } else { 300 };
@@ -790,6 +823,10 @@ pub fn status(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Pa
     let mut wins = Vec::new();
     for d in [local - 1, local, local + 1] {
         let ld = d * DAY;
+        if p.windows == "all" {
+            wins.push(("day", false, ld, ny_to_utc(ld - 7 * H), ny_to_utc(ld + 17 * H)));
+            continue;
+        }
         if p.windows != "asian" {
             wins.push(("ny", true, ld, ny_to_utc(ld + 8 * H + 30 * 60), ny_to_utc(ld + 12 * H)));
         }

@@ -92,8 +92,17 @@ struct Req {
     header_color: Option<String>,
     #[serde(default)]
     panels: Vec<Panel>,
+    /// Rules checked for this trade, drawn as a footer (two columns): green square = met, red = not met.
+    #[serde(default)]
+    checklist: Vec<Check>,
     #[serde(flatten)]
     single: Option<Panel>,
+}
+
+#[derive(Deserialize)]
+struct Check {
+    ok: bool,
+    text: String,
 }
 
 fn six() -> f32 {
@@ -226,6 +235,8 @@ fn compose(req: Req, dpr: f32, dark: bool) -> Vec<u8> {
     let mix = |l: u8, b: u8| ((l as u32 * a + b as u32 * (255 - a)) / 255) as u8;
     let hair = [mix(th.axis_line.r, th.bg.r), mix(th.axis_line.g, th.bg.g), mix(th.axis_line.b, th.bg.b), 255];
     let head_h = if req.header.is_some() { 40.0 } else { 0.0 };
+    let rows = req.checklist.len().div_ceil(2);
+    let foot_h = if rows > 0 { 16.0 + 22.0 * rows as f32 } else { 0.0 };
     let (w, h) = (((req.width * dpr).round()) as usize, ((req.height * dpr).round()) as usize);
     let mut out = vec![0u8; w * h * 4];
     for px in out.chunks_exact_mut(4) {
@@ -236,7 +247,7 @@ fn compose(req: Req, dpr: f32, dark: bool) -> Vec<u8> {
     let mut x_css = 0.0f32;
     for (k, p) in req.panels.into_iter().enumerate() {
         let pw = if k + 1 == n { req.width - x_css } else { (req.width * p.weight.max(0.1) / total).floor() };
-        let c = render_panel(p, pw - if k + 1 < n { 1.0 } else { 0.0 }, req.height - head_h, dpr, dark);
+        let c = render_panel(p, pw - if k + 1 < n { 1.0 } else { 0.0 }, req.height - head_h - foot_h, dpr, dark);
         let (cw, ch) = (c.px_width() as usize, c.px_height() as usize);
         let (ox, oy) = ((x_css * dpr).round() as usize, (head_h * dpr).round() as usize);
         for row in 0..ch.min(h.saturating_sub(oy)) {
@@ -246,13 +257,41 @@ fn compose(req: Req, dpr: f32, dark: bool) -> Vec<u8> {
         }
         if k + 1 < n {
             let sx = (((x_css + pw) * dpr).round() as usize).saturating_sub(dpr.round().max(1.0) as usize);
-            for row in 0..h {
+            for row in 0..((req.height - foot_h) * dpr).round() as usize {
                 for x in sx..(sx + dpr.round().max(1.0) as usize).min(w) {
                     out[(row * w + x) * 4..(row * w + x) * 4 + 4].copy_from_slice(&hair);
                 }
             }
         }
         x_css += pw;
+    }
+    if !req.checklist.is_empty() {
+        let mut pm = tiny_skia::Pixmap::from_vec(out, tiny_skia::IntSize::from_wh(w as u32, h as u32).unwrap()).unwrap();
+        let mut fonts = Fonts::new();
+        let top = (req.height - foot_h) * dpr;
+        let size = 12.5 * dpr;
+        let col_w = w as f32 / 2.0;
+        for (i, item) in req.checklist.iter().enumerate() {
+            let (cx, cy) = ((i / rows) as f32 * col_w + 16.0 * dpr, top + (12.0 + 22.0 * (i % rows) as f32) * dpr);
+            let c = if item.ok { th.up } else { th.down };
+            let sq = 10.0 * dpr;
+            let data = pm.data_mut();
+            for yy in (cy + 3.0 * dpr) as usize..(cy + 3.0 * dpr + sq) as usize {
+                for xx in cx as usize..(cx + sq) as usize {
+                    if xx < w && yy < h {
+                        data[(yy * w + xx) * 4..(yy * w + xx) * 4 + 4].copy_from_slice(&[c.r, c.g, c.b, 255]);
+                    }
+                }
+            }
+            fonts.draw(&mut pm, &item.text, cx + sq + 8.0 * dpr, cy + 12.0 * dpr, size, Weight::Regular, th.text);
+        }
+        let line = top.round() as usize;
+        let data = pm.data_mut();
+        for x in 0..w {
+            let i = (line.min(h - 1) * w + x) * 4;
+            data[i..i + 4].copy_from_slice(&hair);
+        }
+        out = pm.take();
     }
     if let Some(text) = req.header {
         let mut pm = tiny_skia::Pixmap::from_vec(out, tiny_skia::IntSize::from_wh(w as u32, h as u32).unwrap()).unwrap();
