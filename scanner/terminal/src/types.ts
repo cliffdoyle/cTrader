@@ -132,7 +132,9 @@ export type PriceAlert = {
 };
 export type AlertEvent = { id: number; alert_id: number; symbol: string; title: string; body: string; price: number; t: string };
 export type ScanNote = { id: number; symbol: string; title: string; body: string; t: string; stage: string; setup_id: string; popup: boolean };
-export type AlertFeed = { scanner: ScanNote[]; price: AlertEvent[]; seen: { scan_id: number; price_id: number }; unread: number };
+/** An A+ setup valid right now (`/alerts/feed` → setups): waiting for its IFVG, or its trade running. */
+export type LiveSetup = { kind: "ready" | "entry"; symbol: string; side: "long" | "short"; grade: string; t: string; title: string; body: string };
+export type AlertFeed = { scanner: ScanNote[]; price: AlertEvent[]; seen: { scan_id: number; price_id: number }; unread: number; setups?: LiveSetup[] };
 
 export type BtStats = {
   trades: number; wins: number; losses: number; breakevens: number; win_rate: number; total_r: number; avg_r: number;

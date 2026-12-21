@@ -1,6 +1,8 @@
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -365,6 +367,10 @@ class LiveIFVGTests(unittest.TestCase):
         self.assertIn("NAS100 · A+ long setup ready — wait for the IFVG", self.events[0]["title"])
         self.assertIn("H4 bullish FVG 100–110 first touched", self.events[0]["body"])
         self.assertEqual([e["stage"] for e in self.live.events()], ["ready"])  # quiet ones stay out of the feed
+        setups = self.live.setups()
+        self.assertEqual([(x["kind"], x["symbol"], x["side"], x["grade"]) for x in setups], [("ready", "NAS100", "long", "A+")])
+        self.scan("NAS100", scan_result(now + 240, tap_t=now - 7200, sweep=True), now + 240)  # invalidated (e.g. the zone broke)
+        self.assertEqual(self.live.setups(), [])
         tr = {"dir": "long", "t_entry": now + 240, "entry": 105.0, "stop": 100.0, "target": 115.0, "outcome": "open", "r": 0, "exit": 105.0,
               "t_exit": 0, "ev": {}}
         self.live.state.clear()
@@ -388,6 +394,16 @@ class LiveIFVGTests(unittest.TestCase):
         old = {**tr, "t_entry": now - 3600}  # an entry the engine only finds late is not traded
         self.scan("EURUSD", scan_result(now, trades=[old]), now + 30)
         self.assertEqual(self.desk.add_signal.call_count, 1)
+
+    def test_old_stage_alerts_and_old_rule_entries_leave_the_feed(self):
+        from ictscan.ifvg_live import LiveIFVG
+        rows = [("sweep", {}), ("tap", {}), ("entry", {"ev": {}}), ("entry", {"ev": {"rule": "reaction"}}), ("ready", {})]
+        with closing(sqlite3.connect(self.live.db_path)) as c, c:
+            for k, (stage, data) in enumerate(rows):
+                c.execute("INSERT INTO ifvg_events (t, symbol, stage, side, key, title, body, data, quiet) VALUES ('t','NAS100',?,'long',?,'x','y',?,0)",
+                          (stage, f"k{k}", json.dumps(data)))
+        live = LiveIFVG(self.live.db_path, mock.Mock(), mock.Mock(), markets=["NAS100"], engine_path="nova-bt")
+        self.assertEqual(sorted(e["stage"] for e in live.events()), ["entry", "ready"])
 
     def test_signals_off_still_alerts_but_sends_nothing_to_the_desk(self):
         self.desk.settings.return_value = {"signals": "off"}

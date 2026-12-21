@@ -110,6 +110,16 @@ def taken(res, side, w):
     return any(t["dir"] == side and t["t_entry"] >= w.get("ws", 0) for t in res.get("trades") or [])
 
 
+def ready_text(sym, side, rd):
+    """Title and body of an A+ setup waiting for its IFVG."""
+    z, leg, swp = rd["zone"], rd["leg"], rd.get("sweep")
+    zname = f"{z['tf'].upper()} {'bullish' if side == 'long' else 'bearish'} FVG {fmt(z['lo'])}–{fmt(z['hi'])}"
+    return (f"{sym} · {rd['grade']} {side} setup ready — wait for the IFVG",
+            f"{zname} first touched {ny(z['tap_t'])} NY by the leg {fmt(leg['p0'])} → {fmt(leg['p1'])}; zone holding"
+            + (f"; swept {swp['kind']} {swp['side']} {fmt(swp['level'])}" if swp else "")
+            + f". Watch 1–5m for the inversion; stop beyond {fmt(leg['p1'])}.")
+
+
 def derive(sym, res, now):
     """The events (dicts with a unique key) in one market's scan result."""
     out = []
@@ -138,13 +148,9 @@ def derive(sym, res, now):
                         "data": sw})
         rd = s.get("ready")
         if rd and w.get("active") and not taken(res, side, w):
-            z, leg, swp = rd["zone"], rd["leg"], rd.get("sweep")
-            zname = f"{z['tf'].upper()} {'bullish' if side == 'long' else 'bearish'} FVG {fmt(z['lo'])}–{fmt(z['hi'])}"
-            out.append({"key": f"{k}|ready|{z['tf']}|{z['formed']}", "stage": "ready", "side": side,
-                        "title": f"{sym} · {rd['grade']} {side} setup ready — wait for the IFVG",
-                        "body": f"{zname} first touched {ny(z['tap_t'])} NY by the leg {fmt(leg['p0'])} → {fmt(leg['p1'])}; zone holding"
-                                + (f"; swept {swp['kind']} {swp['side']} {fmt(swp['level'])}" if swp else "")
-                                + f". Watch 1–5m for the inversion; stop beyond {fmt(leg['p1'])}.",
+            z = rd["zone"]
+            title, body = ready_text(sym, side, rd)
+            out.append({"key": f"{k}|ready|{z['tf']}|{z['formed']}", "stage": "ready", "side": side, "title": title, "body": body,
                         "data": rd})
     for tr in res.get("trades") or []:
         k = f"{sym}|{tr['dir']}|{tr['t_entry']}"
@@ -179,8 +185,15 @@ class LiveIFVG:
         self.info = {"status": "starting", "loaded": 0, "markets": len(self.markets), "last_scan": None, "scan_ms": None, "error": None}
         self.refresh_at, self.connects = {}, None
         self.executor = queue.Queue()
+        self.ready_since = {}  # (symbol, side, zone tf, zone formed) → first seen ready (unix)
+        self.ready_lock = threading.Lock()
         with closing(self._conn()) as c, c:
             c.executescript(SCHEMA)
+            # the feed only carries A+ setups (2026-12-21): earlier stage alerts and old-rule entries go silent
+            c.execute(f"UPDATE ifvg_events SET quiet=1 WHERE quiet=0 AND stage NOT IN ({','.join('?' * len(ALERT_STAGES))})", ALERT_STAGES)
+            for r in c.execute("SELECT id, data FROM ifvg_events WHERE quiet=0 AND stage='entry'").fetchall():
+                if ((json.loads(r["data"] or "{}") or {}).get("ev") or {}).get("rule") != "reaction":
+                    c.execute("UPDATE ifvg_events SET quiet=1 WHERE id=?", (r["id"],))
 
     def _conn(self):
         c = sqlite3.connect(self.db_path, timeout=30)
@@ -410,6 +423,42 @@ class LiveIFVG:
         return {"symbol": sym, "bias": {"long": "bullish", "short": "bearish"}.get(side), "score": score, "checklist": items,
                 "as_of": datetime.fromtimestamp(r["t"], timezone.utc).isoformat(),
                 "note": "IFVG playbook, live from the Rust engine (bias → HTF FVG tap → sweep → inversion)."}
+
+    def setups(self, now=None):
+        """The A+ setups valid right now, newest first: waiting for the IFVG ("ready"), or triggered with the engine's trade
+        still running ("entry"). An invalidated setup (zone broke, window over, trade closed) is simply not listed."""
+        now = now or time.time()
+        out, keep = [], set()
+        for sym in self.markets:
+            r = self.state.get(sym)
+            if not r:
+                continue
+            st = r.get("status") or {}
+            w = st.get("window") or {}
+            for tr in r.get("trades") or []:
+                if tr["outcome"] == "open" and (tr.get("ev") or {}).get("rule") == "reaction":
+                    rr = abs(tr["target"] - tr["entry"]) / max(abs(tr["entry"] - tr["stop"]), 1e-12)
+                    out.append({"kind": "entry", "symbol": sym, "side": tr["dir"], "grade": tr["ev"].get("grade"), "t": tr["t_entry"],
+                                "title": f"{sym} · {tr['ev'].get('grade', '')} {tr['dir']} entry — trade running",
+                                "body": f"{SIDE[tr['dir']].capitalize()} at {fmt(tr['entry'])}, stop {fmt(tr['stop'])}, target "
+                                        f"{fmt(tr['target'])} ({rr:.1f}R), since {ny(tr['t_entry'])} NY."})
+            for side in ("long", "short"):
+                s = st.get(side) or {}
+                rd = s.get("ready")
+                if not (rd and s.get("bias") and w.get("active") and not taken(r, side, w)):
+                    continue
+                key = (sym, side, rd["zone"]["tf"], rd["zone"]["formed"])
+                keep.add(key)
+                title, body = ready_text(sym, side, rd)
+                with self.ready_lock:
+                    since = self.ready_since.setdefault(key, now)
+                out.append({"kind": "ready", "symbol": sym, "side": side, "grade": rd["grade"], "t": since, "title": title, "body": body})
+        with self.ready_lock:
+            for k in set(self.ready_since) - keep:
+                del self.ready_since[k]
+        for x in out:
+            x["t"] = datetime.fromtimestamp(x["t"], timezone.utc).isoformat()
+        return sorted(out, key=lambda x: x["t"], reverse=True)
 
     def board(self):
         """Every market's playbook stage now (for the scanner card): furthest stage reached per market."""

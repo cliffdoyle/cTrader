@@ -395,7 +395,7 @@ def create_router(store, scanner, accounts: Accounts, charts):
                  "setup_id": "", "popup": True} for e in (live.events(0, limit) if live is not None else [])]
         price = accounts.alert_events(u["id"], 0, limit)
         unread = sum(1 for n in scan if n["id"] > seen["scan_id"] and n["popup"]) + sum(1 for e in price if e["id"] > seen["price_id"])
-        return {"scanner": scan, "price": price, "seen": seen, "unread": unread}
+        return {"scanner": scan, "price": price, "seen": seen, "unread": unread, "setups": live.setups() if live is not None else []}
 
     @r.post("/alerts/seen")
     def alerts_seen(request: Request, body: dict = Body(...)):

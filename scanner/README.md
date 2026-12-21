@@ -191,7 +191,9 @@ only alerts two stages (`ifvg_live.ALERT_STAGES`): **ready** = in the window the
 first touch of an unmitigated 4H FVG, the zone holds and the leg swept liquidity (A+) — only the 1–5m inversion is
 missing (`ifvg::status` → `ready`; replay on NAS100: present 1 min before 10 of 12 entries, the other 2 touched the zone
 and inverted inside the same 5m candle) — and **entry**. Bias / tap / sweep / exit are recorded silently (scanner card
-only); devices subscribed to the old per-stage kinds were moved to "ready". iPhone: Share → Add to Home Screen first (iOS 16.4+).
+only); devices subscribed to the old per-stage kinds were moved to "ready". The Alerts page's **A+ setups** list is live
+(`LiveIFVG.setups()` in `/alerts/feed` → `setups`): a setup is listed while it is ready or its trade runs and drops out
+once invalid; older stage alerts and entries from the earlier rules are silenced at start. iPhone: Share → Add to Home Screen first (iOS 16.4+).
 
 ## Nova chart (`chart/`, Rust, 2026-12-20 — phases 0, 1, 2, 3 (ICT overlays), 4-lite, 5)
 One renderer for the browser chart and the server-side backtest screenshots (plan: session plan.md). Crate

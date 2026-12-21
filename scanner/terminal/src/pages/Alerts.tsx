@@ -22,7 +22,7 @@ export function AlertsPage({ symbols, quotes, feed, markSeen, reload, admin }: {
   const [meta, setMeta] = useState({ email: false, login_is_email: false, live: true });
   const [form, setForm] = useState({ symbol: localStorage.getItem("nova.sym") || "NAS100", cond: "cross" as keyof typeof COND, price: "", note: "", email: false });
   const [err, setErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<"all" | "price" | "scanner">("all");
+  const [tab, setTab] = useState<"setups" | "price">("setups");
   const [sound, setSound] = useState(localStorage.getItem("nova.sound") !== "off");
   const load = () => api.get<{ alerts: PriceAlert[]; email: boolean; login_is_email: boolean; live: boolean }>("/alerts").then((r) => {
     setAlerts(r.alerts);
@@ -55,9 +55,11 @@ export function AlertsPage({ symbols, quotes, feed, markSeen, reload, admin }: {
     setSound(!sound);
   };
   const items = useMemo(() => {
-    const p = (feed?.price || []).map((e) => ({ key: `p${e.id}`, kind: "price" as const, symbol: e.symbol, title: e.title, body: e.body, t: e.t }));
-    const s = (feed?.scanner || []).map((n) => ({ key: `s${n.id}`, kind: "scanner" as const, symbol: n.symbol, title: n.title, body: n.body, t: n.t }));
-    return [...(tab !== "scanner" ? p : []), ...(tab !== "price" ? s : [])].sort((a, b) => Date.parse(b.t) - Date.parse(a.t)).slice(0, 80);
+    if (tab === "price") {
+      return (feed?.price || []).map((e) => ({ key: `p${e.id}`, kind: "price", symbol: e.symbol, title: e.title, body: e.body, t: e.t }));
+    }
+    // live: only the A+ setups valid right now — an invalidated one drops out on the next refresh
+    return (feed?.setups || []).map((x) => ({ key: `${x.kind}-${x.symbol}-${x.side}`, kind: x.kind, symbol: x.symbol, title: x.title, body: x.body, t: x.t }));
   }, [feed, tab]);
   const active = alerts.filter((a) => a.active), done = alerts.filter((a) => !a.active).slice(0, 20);
   const openChart = (s: string) => {
@@ -66,7 +68,7 @@ export function AlertsPage({ symbols, quotes, feed, markSeen, reload, admin }: {
   };
 
   return (
-    <Page crumb="Alerts" title="Alerts" intro="Your price alerts plus the live IFVG engine's stages on every market — in the terminal and, once turned on, on your phone."
+    <Page crumb="Alerts" title="Alerts" intro="The live A+ IFVG setups and your price alerts — in the terminal and, once turned on, on your phone."
       aside={<button className="ghost-btn" onClick={toggleSound}>{sound ? <Volume2 size={13} /> : <VolumeX size={13} />} Sound {sound ? "on" : "off"}</button>}>
       <div className="alerts-grid">
         <div className="col">
@@ -136,21 +138,22 @@ export function AlertsPage({ symbols, quotes, feed, markSeen, reload, admin }: {
 
         <section className="card feed-card">
           <header className="card-head">
-            <span>Activity</span>
+            <span>{tab === "price" ? "Price alerts fired" : `A+ setups · ${items.length}`}</span>
             <div className="seg">
-              {(["all", "price", "scanner"] as const).map((t) => <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t === "all" ? "All" : t === "price" ? "Price" : "IFVG"}</button>)}
+              {(["setups", "price"] as const).map((t) => <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t === "setups" ? "A+ setups" : "Price"}</button>)}
             </div>
             <button className="icon-btn" title="Refresh" onClick={reload}><Radar size={13} /></button>
           </header>
+          {tab === "setups" && <p className="small muted feed-note">Live: an A+ setup shows here while it is valid — waiting for its IFVG, then while its trade runs — and disappears once the zone breaks, the window ends or the trade closes.</p>}
           <div className="feed">
             {items.map((it) => (
-              <button key={it.key} className={`feed-item ${it.kind}`} onClick={() => openChart(it.symbol)}>
+              <button key={it.key} className={`feed-item ${it.kind === "price" ? "price" : "scanner"} ${it.kind}`} onClick={() => openChart(it.symbol)}>
                 <span className="toast-ic">{it.kind === "price" ? <Bell size={14} /> : <Radar size={14} />}</span>
                 <span className="feed-txt"><b>{it.title}</b><em>{it.body}</em></span>
-                <span className="small muted">{ago(it.t)}</span>
+                <span className="small muted">{tab === "price" ? ago(it.t) : `since ${ago(it.t)}`}</span>
               </button>
             ))}
-            {!items.length && <div className="empty small">Nothing yet.</div>}
+            {!items.length && <div className="empty small">{tab === "price" ? "No price alert has fired yet." : "No valid A+ setup right now. One appears here the moment it forms."}</div>}
           </div>
         </section>
       </div>

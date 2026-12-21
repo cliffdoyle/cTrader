@@ -450,6 +450,9 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .feed-card { position: sticky; top: 0; }
 .feed { display: flex; flex-direction: column; gap: 2px; max-height: 70vh; overflow-y: auto; }
+.feed-note { margin: 0 0 8px; }
+.feed-item.ready .toast-ic { background: var(--gold-deep); color: #fff; }
+.feed-item.entry .toast-ic { background: var(--up); color: #fff; }
 .feed-item { display: flex; align-items: flex-start; gap: 10px; padding: 9px 8px; border-radius: 12px; text-align: left; }
 .feed-item:hover { background: var(--sunk); }
 .feed-txt { flex: 1; display: flex; flex-direction: column; min-width: 0; }
