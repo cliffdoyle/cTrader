@@ -186,6 +186,29 @@ class DeskTests(unittest.TestCase):
         self.assertIn("NAS100 buy filled @ 20001.0 · closed -51.12", self.notes)
         self.assertEqual(self.desk.entries(1)[0]["status"], "filled")
 
+    def test_the_journal_follows_a_signal_trade_from_fill_to_close(self):
+        ev = {"grade": "A+", "zone": {"tf": "h4", "lo": 19900.0, "hi": 19950.0, "formed": 1, "tap_t": 2}}
+        self.desk.add_signal({"strategy": "ifvg", "symbol": "NAS100", "t_entry": 1, "expires_at": 2 ** 40, "id": "s1", "dir": "long",
+                              "entry": 19990.0, "stop": 19940.0, "target": 20200.0, "data": ev})
+        self.desk.approve(1, "s1")  # → position 701
+        fill = {"executionType": 3, "order": {"orderId": 901, "tradeData": {"symbolId": 1, "tradeSide": 1}},
+                "position": {"positionId": 701}, "deal": {"executionPrice": 20002.0}}
+        self.desk._on_event(2126, fill)
+        self.client.positions = [{**position(701), "price": 20002.0, "stopLoss": 19940.0, "takeProfit": 20200.0}]
+        self.client.pnl = {701: 12.5}
+        t = self.desk.trades()[0]
+        self.assertEqual((t["id"], t["status"], t["source"], t["entry"], t["sl"], t["tp"], t["pnl"]), (701, "open", "signal", 20002.0, 19940.0, 20200.0, 12.5))
+        self.assertEqual((t["ev"]["grade"], t["signal"]["entry"]), ("A+", 19990.0))
+        self.assertAlmostEqual(t["r"], round((20000.0 - 20002.0) / (20002.0 - 19940.0), 2))  # bid vs fill over the planned stop
+        self.client.positions, self.desk._state = [], (0.0, None)
+        part = {"executionPrice": 20100.0, "closePositionDetail": {"grossProfit": 9800, "moneyDigits": 2}}
+        self.desk._on_event(2126, {**fill, "deal": part})  # a partial close, then the rest at the target
+        self.desk._on_event(2126, {**fill, "deal": {"executionPrice": 20199.0, "closePositionDetail": {"grossProfit": 29600, "moneyDigits": 2}}})
+        t = self.desk.trade(701)
+        self.assertEqual((t["status"], t["exit"], t["pnl"], t["outcome"]), ("closed", 20199.0, 394.0, "target"))
+        self.assertAlmostEqual(t["r"], round((20199.0 - 20002.0) / (20002.0 - 19940.0), 2))
+        self.assertIsNotNone(t["closed"])
+
     def test_a_lost_answer_is_never_reported_as_failed(self):
         def lost(payload):
             self.client.sent.append(payload)
@@ -236,6 +259,34 @@ class TradingApiTests(unittest.TestCase):
 
 
 class HelperTests(unittest.TestCase):
+    def test_trade_advice_sends_the_trade_its_setup_and_the_question_and_parses_the_reply(self):
+        from ictscan import trade_review
+        t0 = 1797800000
+        rows = [(t0 + 60 * i, 100.0 + i, 101.0 + i, 99.0 + i, 100.5 + i, 1) for i in range(30)]
+        charts = SimpleNamespace(history_batches=lambda s, tf, a, b: iter([rows]),
+                                 bars=lambda s, tf, n: [{"t": r[0], "o": r[1], "h": r[2], "l": r[3], "c": r[4]} for r in rows[-n:]])
+        t = {"symbol": "NAS100", "dir": "long", "lots": 1.0, "status": "open", "source": "signal", "opened": t0, "entry": 110.0, "sl": 105.0,
+             "tp": 125.0, "price": 112.0, "r": 0.4, "pnl": 20.0, "closed": None, "plan": {"sl": 105.0},
+             "ev": {"grade": "A+", "window": "ny", "ws": t0, "we": t0 + 12600, "zone": {"tf": "h4", "lo": 100.0, "hi": 104.0, "formed": t0 - 86400, "tap_t": t0 - 600},
+                    "sweep": {"kind": "Asian session", "side": "low", "level": 99.5, "t": t0 - 300}, "leg": {"t0": t0 - 900, "p0": 108, "t1": t0 - 300, "p1": 99},
+                    "gap": {"tf_secs": 180, "lo": 106.0, "hi": 107.0}}}
+        reply = '{"action": "protect", "summary": "Held the zone.", "points": ["a", "b"], "stop": "110", "answer": "yes"}'
+        with mock.patch("ictscan.ai.complete", return_value=reply) as c:
+            out = trade_review.advice(charts, t, "break-even?")
+        msg, system = c.call_args[0][0][0]["content"], c.call_args[1]["system"]
+        self.assertIs(system, trade_review.ADVISOR)
+        for part in ("NAS100 long", "grade A+", "H4 bullish FVG 100.0–104.0", "Asian session low 99.5", "best +4.00R",
+                     "Trader's question: break-even?"):
+            self.assertIn(part, msg)
+        self.assertEqual((out["action"], out["stop"], out["points"]), ("protect", 110.0, ["a", "b"]))
+        self.assertEqual(trade_review.parse("not json")["action"], "hold")
+        # a ticket trade without a take-profit still gets a chart
+        from ictscan.shots import Shots
+        rows_l = [list(r) for r in rows]
+        shots = Shots(SimpleNamespace(history_batches=lambda s, tf, a, b: iter([[r for r in rows_l if a <= r[0] <= b]])))
+        bare = {**t, "tp": None, "plan": {"sl": 105.0, "tp": None}, "ev": None}
+        req = shots.request({"result": {"trades": [trade_review.as_shot_trade(bare)], "tf": "m5"}}, 0)
+        self.assertFalse(any((o.get("label") or "").startswith("TP") for p in req["panels"] for o in p["overlays"]))
     def test_trading_day_starts_at_17_new_york(self):
         def at(*a):
             return int(datetime(*a, tzinfo=NY).timestamp())

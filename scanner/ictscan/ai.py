@@ -70,7 +70,7 @@ def _post(url, headers, body, timeout=60):
         raise AIError(f"AI provider not reachable: {e}") from None
 
 
-def complete(messages):
+def complete(messages, system=SYSTEM):
     """messages = [{"role": "user"|"assistant", "content": str}] → reply text."""
     if not configured():
         raise AIError("AI provider not configured")
@@ -78,9 +78,9 @@ def complete(messages):
     if PROVIDER == "anthropic":
         res = _post(f"{URL or 'https://api.anthropic.com'}/v1/messages",
                     {"x-api-key": KEY, "anthropic-version": "2023-06-01"},
-                    {"model": model, "max_tokens": 900, "system": SYSTEM, "messages": messages})
+                    {"model": model, "max_tokens": 900, "system": system, "messages": messages})
         return "".join(p.get("text", "") for p in res.get("content", []))
-    body = {"messages": [{"role": "system", "content": SYSTEM}, *messages], "temperature": 0.2,
+    body = {"messages": [{"role": "system", "content": system}, *messages], "temperature": 0.2,
             "response_format": {"type": "json_object"}}
     if PROVIDER == "azure":
         res = _post(f"{URL}/openai/deployments/{model}/chat/completions?api-version=2024-06-01", {"api-key": KEY}, body)

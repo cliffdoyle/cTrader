@@ -77,7 +77,6 @@ class Shots:
         w, h, dpr = SIZES.get(size, SIZES["full"])
         te, tx = t["t_entry"], t["t_exit"]
         risk = abs(t["entry"] - t["stop"])
-        rr = abs(t["target"] - t["entry"]) / risk if risk else 0
         fill_tf = res.get("tf") or "m5"
 
         # ---- execution panel (switches to a coarser timeframe when the trade is long) ----
@@ -128,10 +127,11 @@ class Shots:
         if s:
             cov.append({"kind": "hline", "p": s["level"], "t0": c_start, "t1": s["t"], "color": PURPLE, "dash": True,
                         "label": f"{s['kind']} {s['side']}"})
-        if ev.get("liq_t"):
+        if ev.get("liq_t") and t["target"] is not None:
             cov.append({"kind": "marker", "t": ev["liq_t"] + csec // 2, "p": t["target"], "text": "target swing", "color": GREEN,
                         "below": not long})
-        cov.append({"kind": "hline", "p": t["target"], "t0": te, "t1": c_end, "color": GREEN, "tag": True})
+        if t["target"] is not None:
+            cov.append({"kind": "hline", "p": t["target"], "t0": te, "t1": c_end, "color": GREEN, "tag": True})
         cov.append({"kind": "hline", "p": t["entry"], "t0": te, "t1": c_end, "color": INK, "tag": True})
         cov.append({"kind": "hline", "p": t["stop"], "t0": te, "t1": c_end, "color": RED, "tag": True})
         cov.append({"kind": "marker", "t": te, "p": t["entry"], "text": "Entry", "color": INK, "below": long})
@@ -181,11 +181,14 @@ class Shots:
                 ov.append({"kind": "rect", "t0": inv["t0"], "t1": inv["t1"], "p0": min(b[3] for b in inside), "p1": max(b[2] for b in inside),
                            "fill": GOLD + "00", "stroke": INK, "label": None})
         risk = abs(t["entry"] - t["stop"])
-        rr = abs(t["target"] - t["entry"]) / risk if risk else 0
-        ov.append({"kind": "rect", "t0": te, "t1": tx, "p0": t["entry"], "p1": t["target"], "fill": GREEN + "20"})
+        has_tp = t["target"] is not None  # a ticket order may have no take-profit
+        rr = abs(t["target"] - t["entry"]) / risk if risk and has_tp else 0
+        if has_tp:
+            ov.append({"kind": "rect", "t0": te, "t1": tx, "p0": t["entry"], "p1": t["target"], "fill": GREEN + "20"})
         ov.append({"kind": "rect", "t0": te, "t1": tx, "p0": t["entry"], "p1": t["stop"], "fill": RED + "20"})
         tp_name = "1H liquidity" if ev and ev.get("liq_t") else f"{rr:.1f}R"
-        ov.append({"kind": "hline", "p": t["target"], "t0": te, "t1": tx, "color": GREEN, "label": f"TP {tp_name}", "tag": True})
+        if has_tp:
+            ov.append({"kind": "hline", "p": t["target"], "t0": te, "t1": tx, "color": GREEN, "label": f"TP {tp_name}", "tag": True})
         ov.append({"kind": "hline", "p": t["entry"], "t0": te, "t1": tx, "color": INK, "label": "Entry", "tag": True})
         ov.append({"kind": "hline", "p": t["stop"], "t0": te, "t1": tx, "color": RED, "label": "SL", "tag": True})
         ov.append({"kind": "marker", "t": te, "p": t["entry"], "text": "Entry", "color": INK, "below": long})
@@ -195,10 +198,13 @@ class Shots:
                 "title": title, "view": {"from": start, "to": end, "margin": 3}}
 
     def png(self, job, i, size="full", dark=False):
+        return self.render(self.request(job, i, size, dark))
+
+    @staticmethod
+    def render(req):
         exe = find_shot()
         if not exe:
             raise RuntimeError("screenshot renderer not installed (build scanner/chart)")
-        req = self.request(job, i, size, dark)
         p = subprocess.run([exe], input=json.dumps(req, separators=(",", ":")).encode(), capture_output=True, timeout=60)
         if p.returncode != 0:
             raise RuntimeError(f"nova-shot: {p.stderr.decode(errors='replace')[:200]}")

@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
-from fastapi import Body, HTTPException, Request
+from fastapi import Body, HTTPException, Request, Response
 
+from .. import ai, trade_review
 from ..mcp import MCPError
 from ..trading import ALLOW_LIVE, TradeError
 
 
-def add_trading_routes(r, need, desk, runner=None, session_user=None, password_set=True):
+def add_trading_routes(r, need, desk, runner=None, session_user=None, password_set=True, shots=None, charts=None):
     def admin(request: Request):
         if not password_set:
             raise HTTPException(403, "Trading needs the dashboard login: set ICTSCAN_PASSWORD on the server")
@@ -106,3 +107,43 @@ def add_trading_routes(r, need, desk, runner=None, session_user=None, password_s
         u = admin(request)
         desk.reject(u["id"], sid)
         return {"ok": True}
+
+    # --- executed trades: journal, chart, AI advice ---
+    @r.get("/trade/trades")
+    def trade_list(request: Request, limit: int = 50):
+        admin(request)
+        return {"trades": desk.trades(max(1, min(limit, 200))), "ai": ai.status()["configured"]}
+
+    @r.get("/trade/trades/{pid}")
+    def trade_one(pid: int, request: Request):
+        admin(request)
+        return run(lambda: desk.trade(pid))
+
+    @r.get("/trade/trades/{pid}/shot")
+    def trade_shot(pid: int, request: Request, size: str = "full", dark: int = 0):
+        admin(request)
+        if shots is None:
+            raise HTTPException(503, "charts are not available")
+        t = run(lambda: desk.trade(pid))
+        if t.get("entry") is None:
+            raise HTTPException(404, "this trade has no fill price yet")
+        try:
+            png = trade_review.shot(shots, t, size if size in ("full", "thumb") else "full", bool(dark))
+        except (RuntimeError, MCPError) as e:
+            raise HTTPException(503, str(e)) from None
+        cache = "private, max-age=31536000, immutable" if t["status"] == "closed" else "no-store"
+        return Response(png, media_type="image/png", headers={"Cache-Control": cache})
+
+    @r.post("/trade/trades/{pid}/advice")
+    def trade_advice(pid: int, request: Request, body: dict = Body(default={})):
+        u = admin(request)
+        if not ai.configured():
+            raise HTTPException(503, "AI provider not configured on this server (ICTSCAN_AI_PROVIDER / ICTSCAN_AI_KEY)")
+        t = run(lambda: desk.trade(pid))
+        if t.get("entry") is None:
+            raise HTTPException(404, "this trade has no fill price yet")
+        try:
+            ai.take_quota(u["id"])
+            return trade_review.advice(charts, t, str(body.get("question") or "")[:1000])
+        except ai.AIError as e:
+            raise HTTPException(502, str(e)) from None

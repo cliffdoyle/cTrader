@@ -521,7 +521,7 @@ def create_router(store, scanner, accounts: Accounts, charts):
         live.start()
     r.live = live
     add_trading_routes(r, need, desk, live, session_user=lambda req: accounts.user_for(req.cookies.get(COOKIE)),
-                       password_set=bool(DASH_PASSWORD))
+                       password_set=bool(DASH_PASSWORD), shots=shots, charts=charts)
     r.desk = desk
 
     return r

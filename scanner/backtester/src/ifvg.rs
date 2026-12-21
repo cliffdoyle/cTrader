@@ -557,7 +557,7 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                     // the leg's start); several zones → the highest timeframe, then the latest
                     let rank = |tf: &str| match tf { "d1" => 3, "h4" => 2, _ => 1 };
                     let i = s.taps.partition_point(|x| x.t < tr.leg_t0 - 300);
-                    s.taps[i..].iter().take_while(|x| x.t <= tr.leg_t1).filter(|x| tr.leg_low <= x.hi)
+                    s.taps[i..].iter().take_while(|x| x.t < tr.leg_t1 + tr.tf).filter(|x| tr.leg_low <= x.hi)
                         .max_by_key(|x| (rank(x.tf), x.t)).copied()
                 } else {
                     let from = if p.tap_max_h > 0.0 { since.max(t - (p.tap_max_h * H as f64) as i64) } else { since };

@@ -11,6 +11,15 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-21: **IFVG entries audited + live rule changed to "reaction".** The first 7 auto entries (old playbook rule,
+  all Sunday-evening Asian window): the leg never touched the zone in any (taps 2–4 h earlier, mostly the 17:05–17:55 NY
+  reopen), entries 0.6–1.9 × 1H ATR away, 4 zones already broken by a 5m close, longs after a previous-day HIGH sweep /
+  shorts after a LOW (wrong side), one "4H FVG" 0.002 wide. Results −127, −127, −122, +204, −93 USD (+1 open, 1 refused).
+  Backtests on the host (not the 640 MB container): request bodies streamed from chart.db (`/data/bt/*.body`,
+  NAS100/XAUUSD/US30/US500 1m 2020→ cached), `nova-bt` copied from the image, 16 runs ≈ 40 s, peak 190 MB. Results in
+  README "Live IFVG engine". Winner: 4H zones · NY window · A+ · hold · min stop 2× 5m ATR · liquidity ≥ 2R =
+  471 tr, 30.4 %, +0.18 R, PF 1.25 (IS +0.10 / OOS +0.27). Costs ≈ 0.18 R/trade on tight 1–5m leg stops (fixed 2R hit
+  36 % but lost −0.11 R) — the min-stop floor matters. Auto signals were set Off for the change.
 - 2026-12-21: **Open API GetTrendbars returns closed candles only** (verified: EURCAD h4 at 07:40 NY ended with the
   01:00 NY candle; d1 never includes the forming day). The Nova chart therefore showed a gap: the forming candle was
   born at the first tick the page saw. Fix: `ChartData.forming` builds it server-side (h4/d1 ← h1 ← m1 + live

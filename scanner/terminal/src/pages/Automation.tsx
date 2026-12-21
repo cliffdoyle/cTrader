@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Check, Link2, Loader2, OctagonX, Power, RefreshCw, ShieldCheck, Signal, X } from "lucide-react";
 import { api } from "../api";
 import type { TradeSettings, TradeState, User } from "../types";
+import { TradesCard } from "../components/TradeJournal";
 import { Page } from "./Soon";
 
 const nyTime = (unix: number) => new Date(unix * 1000).toLocaleString("en-GB", { timeZone: "America/New_York", day: "2-digit", month: "short",
@@ -197,8 +198,10 @@ export function Automation({ user }: { user: User }) {
             )}
           </section>
 
+          <TradesCard />
+
           <section className="card">
-            <header className="card-head"><span>Signals · IFVG on every market</span><span className="grow" />
+            <header className="card-head"><span>Signals · IFVG reaction (4H, NY morning)</span><span className="grow" />
               {s && (
                 <div className="seg">
                   <button className={s.signals === "auto" ? "on" : ""} onClick={() => {
@@ -209,7 +212,7 @@ export function Automation({ user }: { user: User }) {
                 </div>
               )}
             </header>
-            <p className="small muted">The Rust engine follows the IFVG playbook on all {st?.engine?.markets ?? 46} markets from the broker's live 1m candles (windows: Asian 20:00–00:00, NY 08:30–12:00 New York). An entry is {s?.signals === "auto" ? <b>placed at once</b> : s?.signals === "approve" ? <>shown here for 10 minutes — <b>Approve</b> places it</> : "only alerted"} with its stop and target at your default risk. Tested only on NAS100 (+0.12 R/trade, PF 1.15): a forward test on demo.</p>
+            <p className="small muted">The Rust engine watches all {st?.engine?.markets ?? 46} markets on the broker's live 1m candles. Entry rule: daily bias → in the NY morning (08:30–12:00 New York) the manipulation leg makes the <b>first touch of an unmitigated 4H FVG</b> and sweeps liquidity (A+) → the highest 1–5m FVG of that leg is inverted; stop beyond the leg, target 1H liquidity ≥ 2R. An entry is {s?.signals === "auto" ? <b>placed at once</b> : s?.signals === "approve" ? <>shown here for 10 minutes — <b>Approve</b> places it</> : "only alerted"} at your default risk. Backtest 2020→2026 on NAS100, XAUUSD, US30, US500: 471 trades, 30% wins, +0.18 R/trade (PF 1.25); other markets untested.</p>
             {st?.engine && <p className="small muted"><Signal size={12} /> Engine {st.engine.status}{st.engine.status === "loading" ? ` ${st.engine.loaded}/${st.engine.markets}` : ""} · last scan {st.engine.last_scan ? nyTime(st.engine.last_scan) : "—"} NY{st.engine.scan_ms != null ? ` (${st.engine.scan_ms} ms)` : ""}{st.engine.error ? ` · ${st.engine.error}` : ""}</p>}
             {!pending.length && <div className="empty small">No signal waiting.</div>}
             {pending.map((x) => {

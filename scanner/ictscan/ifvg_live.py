@@ -33,9 +33,14 @@ from .trading import trading_day
 
 log = logging.getLogger("ictscan.ifvg")
 
-PARAMS = {"windows": "both", "bias": "daily", "bias_body": 0.3, "levels": "all", "tap_since": "day", "zone_age_days": 20.0,
+# Live rule (2026-12-21, user + backtest NAS100/XAUUSD/US30/US500 2020→2026, files/audit): the manipulation leg makes the
+# first touch of an unmitigated 4H FVG in the NY morning, A+ only (the leg swept liquidity), the zone holds, entry on the
+# highest 1–5m inversion, stop beyond the leg (at least 2× the 5m ATR), target 1H liquidity ≥ 2R.
+# 471 trades, 30.4 % wins, +0.18 R/trade, PF 1.25 (2020–23 +0.10, 2024→ +0.27); every market positive (US500 +0.04).
+PARAMS = {"windows": "ny", "bias": "daily", "bias_body": 0.3, "levels": "h4", "entry_rule": "reaction", "min_grade": "A+",
+          "require_sweep": False, "zone_hold": True, "tap_since": "day", "zone_age_days": 15.0,  # ≤ the 20 days of 5m kept live
           "sweep_asian": True, "sweep_pd": True, "sweep_ny": True, "sweep_eq": True, "sweep_side": "any", "eq_tol_atr": 0.1,
-          "trigger_tf": "auto", "stop": "leg", "min_stop_atr": 0.0, "target": "liquidity", "min_rr": 1.5, "tp_on": "body",
+          "trigger_tf": "auto", "stop": "leg", "min_stop_atr": 2.0, "target": "liquidity", "min_rr": 2.0, "tp_on": "body",
           "max_trades_day": 2, "max_losses_day": 2, "stop_after_win": True, "news": True, "asian_cost_mult": 2.0, "live": True}
 HISTORY_DAYS = {"d1": 160, "h4": 90, "h1": 48, "m5": 20, "m1": 3}  # loaded at start (the engine keeps about this much)
 REFRESH_DAYS = {"d1": 3, "h4": 2, "h1": 1, "m5": 1}  # re-read from the broker every hour (and after a reconnect)

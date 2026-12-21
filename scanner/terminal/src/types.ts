@@ -60,6 +60,22 @@ export type TradeOrder = { id: number; symbol: string; side: "buy" | "sell"; typ
 export type TradeSignal = { id: string; strategy: string; symbol: string; dir: "long" | "short"; t_entry: number; entry: number;
   stop: number; target: number; created_at: string; expires_at: number; status: string; message: string };
 export type TradeLog = { id: number; t: string; kind: string; symbol: string | null; side: string | null; status: string; message: string };
+/** An executed trade from the journal (`/api/v2/trade/trades`). `ev` = the engine's setup evidence for signal trades. */
+export type JournalTrade = {
+  id: number; symbol: string; side: "buy" | "sell"; dir: "long" | "short"; lots: number | null; source: string; signal_id: string | null;
+  opened: number; entry: number | null; sl: number | null; tp: number | null; status: "open" | "closed" | "unknown";
+  closed: number | null; exit: number | null; pnl: number | null; r: number | null; price?: number; outcome: "target" | "stop" | "closed" | null;
+  plan: { entry: number | null; sl: number | null; tp: number | null; risk: number | null; risk_pct: number | null; currency: string | null };
+  signal: { t_entry: number; entry: number; stop: number; target: number } | null;
+  ev: {
+    grade?: string; window: string; ws: number; we: number;
+    zone?: { tf: string; lo: number; hi: number; formed: number; tap_t: number } | null;
+    sweep?: { kind: string; side: string; level: number; t: number } | null;
+    gap?: { tf_secs: number; lo: number; hi: number };
+  } | null;
+};
+export type TradeAdvice = { action: "hold" | "protect" | "reduce" | "exit" | "review"; summary: string; points: string[];
+  stop: number | null; answer?: string; at: number };
 export type TradeState = {
   settings: TradeSettings; allow_live: boolean; app_ready: boolean; connected: boolean; error?: string;
   account?: { login: string; balance: number; equity: number; currency: string; leverage: number; live: boolean; broker: string } | null;

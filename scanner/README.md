@@ -137,6 +137,15 @@ The market-data connection stays view-only. Trading is a **separate** Open API c
 - API (`web/trading_api.py`, admin): `GET /api/v2/trade/state`, `POST /trade/connect | settings | preview | order | kill`,
   `GET /trade/accounts`, `POST /trade/positions/{id}/close | amend`, `/trade/orders/{id}/cancel`,
   `/trade/signals/{id}/approve | reject`.
+- **Trades (journal):** Automation page → Trades: every executed trade (open first), click → entry / SL / TP / exit, time in
+  trade (live), P/L and R, the setup (grade, 4H zone, sweep) and the annotated chart (the backtest screenshot drawing,
+  refreshed every 30 s while it runs). Built from `trade_log` — the order row keeps the broker's `position_id`, the fill
+  and close events carry it (partial closes summed) — plus `trade_signals` (the engine's evidence) and the live position.
+  `GET /trade/trades`, `/trade/trades/{id}`, `/trade/trades/{id}/shot`.
+- **AI trade advice** (`trade_review.py`): "AI advice" on an open trade (hold / protect / reduce / exit + suggested stop,
+  optional question) or "AI review" on a closed one. Sent: the trade, its setup evidence, 1m excursion since entry, last
+  5m/1H candles, news within 3 h — no account data. Advice only: nothing is changed on the account. Needs
+  `ICTSCAN_AI_PROVIDER` / `ICTSCAN_AI_KEY` (see `ai.py`). `POST /trade/trades/{id}/advice`.
 
 ## Live IFVG engine — the only scanner (`ifvg_live.py`, `backtester/src/serve.rs`, 2026-12-21)
 The old multi-strategy scan loop (MMXM / sweeps / PB / OB / S1–S4 over the store) no longer runs (`ICTSCAN_LEGACY_SCAN=1`
@@ -156,6 +165,16 @@ terminal at `/app/`. The scanner process still owns the cTrader connection (live
   in the window · `entry` inversion trigger (→ signal) · `exit` the engine's trade hit target/stop. They are the alert
   feed's "IFVG" items (toasts) and phone pushes. The terminal's setup card = the four steps for the open market, the
   scanner card = every market's furthest stage (`/api/v2/analysis/{sym}`, `/api/v2/scanner`, `/api/v2/ifvg/events`).
+- **Live rule = "reaction"** (`ifvg_live.PARAMS`, since 2026-12-21 evening; `entry_rule` in the IFVG backtest form): daily
+  bias → in the NY morning the manipulation leg itself makes the **first touch of an unmitigated 4H FVG** (and reaches it)
+  → no 5m close beyond the zone's far side → the highest 1–5m FVG of that leg is inverted = entry; stop beyond the leg (at
+  least 2× the 5m ATR), target 1H liquidity ≥ 2R; **A+ only** = the leg swept a marked level or a recent intact 15m swing
+  on its own side. Why: an audit of the first 7 live entries (old playbook rule) found none where the leg touched the zone
+  (taps 2–4 h earlier, mostly the Sunday reopen; entries 0.6–1.9 × 1H ATR from the zone; 4 zones already broken; sweeps
+  on the wrong side). Backtest 2020-03→2026-12 on the markets with cached 1m (NAS100, XAUUSD, US30, US500): old rule
+  2516 tr −0.065 R; reaction 1H/4H/D zones −0.19 / −0.22 / −0.45 R; NY window only is the one that works; live rule
+  **471 tr, 30.4 % wins, +0.18 R, PF 1.25** (2020–23 +0.10, 2024→ +0.27), every market positive (US500 +0.04). Other
+  markets are untested.
 
 ## Phone app and notifications (2026-12-21)
 Mobile-first terminal: under 900 px a bottom tab bar (Charts · Auto · Alerts · Tests · More), stacked cards, chart menus

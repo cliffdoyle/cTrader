@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -718,3 +719,82 @@ class TradeDesk:
     def reject(self, uid, sid):
         self._set_signal(sid, "rejected", "rejected")
         self.log(uid, "signal", status="rejected", message=f"signal {sid} rejected")
+
+    # --- trade journal: the order rows carry the broker's position id; its fill and close come as broker events ---
+    def trades(self, limit=50):
+        """Executed trades, newest first: plan (signal / ticket), fill, current or final stop and target, close, P/L, R."""
+        with closing(self._conn()) as c:
+            opens = [dict(r) for r in c.execute("SELECT id, t, kind, symbol, side, status, message, client_id, data FROM trade_log "
+                                                "WHERE kind IN ('signal', 'manual') AND data LIKE '%\"position_id\": %' "
+                                                "ORDER BY id DESC LIMIT ?", (limit,))]
+            evs = [dict(r) for r in c.execute("SELECT t, status, message, data FROM trade_log WHERE kind='event' AND data LIKE '%\"position\": %' "
+                                              "ORDER BY id")]
+            sigs = {r["id"]: dict(r) for r in c.execute("SELECT id, t_entry, entry, stop, target, data FROM trade_signals")}
+        by_pos = {}
+        for e in evs:
+            pid = (json.loads(e["data"] or "{}")).get("position")
+            if pid:
+                by_pos.setdefault(int(pid), []).append(e)
+        live = {}
+        try:
+            st = self.state(max_age=3.0)
+            live = {p["id"]: p for p in st.get("positions") or []}
+        except (TradeError, MCPError):
+            pass
+        out = []
+        for r in opens:
+            d = json.loads(r["data"] or "{}")
+            if not d.get("position_id"):
+                continue
+            out.append(self._trade(int(d["position_id"]), r, d, by_pos.get(int(d["position_id"]), []), sigs, live))
+        return out
+
+    def trade(self, pid):
+        t = next((x for x in self.trades(500) if x["id"] == int(pid)), None)
+        if t is None:
+            raise TradeError("No such trade in the journal")
+        return t
+
+    @staticmethod
+    def _iso(s):
+        return int(datetime.fromisoformat(s).timestamp())
+
+    def _trade(self, pid, r, d, evs, sigs, live):
+        price = lambda m: float(m.group(1)) if m else None  # noqa: E731
+        fill = next((e for e in evs if e["status"] == "filled" and "closed" not in e["message"]), None)
+        closes = [e for e in evs if "closed" in e["message"]]  # partial closes each log one; the last one ends the trade
+        close = closes[-1] if closes else None
+        sid = r["client_id"][4:] if (r["client_id"] or "").startswith("sig-") else None
+        sig = sigs.get(sid) if sid else None
+        lp = live.get(pid)
+        entry = (lp or {}).get("entry") or (price(re.search(r"@ ([0-9.]+)", fill["message"])) if fill else None) or d.get("entry")
+        sl = (lp or {}).get("sl") if lp else d.get("sl")
+        tp = (lp or {}).get("tp") if lp else d.get("tp")
+        plan_sl = d.get("sl")
+        t = {"id": pid, "symbol": r["symbol"], "side": r["side"], "dir": "long" if r["side"] == "buy" else "short", "lots": d.get("lots"),
+             "source": "signal" if sid else r["kind"], "signal_id": sid, "opened": self._iso(fill["t"]) if fill else self._iso(r["t"]),
+             "entry": entry, "sl": sl, "tp": tp, "plan": {"entry": d.get("entry"), "sl": plan_sl, "tp": d.get("tp"), "risk": d.get("risk"),
+                                                          "risk_pct": d.get("risk_pct"), "currency": d.get("currency")},
+             "status": "open" if lp else ("closed" if close else "unknown"), "closed": None, "exit": None, "pnl": None, "r": None,
+             "outcome": None, "ev": json.loads(sig["data"]) if sig and sig.get("data") else None,
+             "signal": {k: sig[k] for k in ("t_entry", "entry", "stop", "target")} if sig else None}
+        sign = 1 if t["dir"] == "long" else -1
+        risk = abs(entry - plan_sl) if entry is not None and plan_sl is not None else None
+        if lp:
+            t["pnl"] = lp.get("pnl")
+            try:
+                bid, ask = self.client.price(r["symbol"])
+                t["price"] = bid if sign > 0 else ask
+                t["r"] = round((t["price"] - entry) * sign / risk, 2) if risk else None
+            except (TradeError, MCPError, KeyError, TypeError):
+                pass
+        elif close:
+            t["closed"] = self._iso(close["t"])
+            t["exit"] = price(re.search(r"@ ([0-9.]+)", close["message"]))
+            pnls = [m for e in closes if (m := re.search(r"closed ([+-][0-9.]+)", e["message"]))]
+            t["pnl"] = round(sum(float(m.group(1)) for m in pnls), 2) if pnls else None
+            if t["exit"] is not None and risk:
+                t["r"] = round((t["exit"] - entry) * sign / risk, 2)
+                near = lambda a, b: a is not None and abs(a - b) <= 0.15 * risk  # noqa: E731
+                t["outcome"] = "target" if near(tp, t["exit"]) else "stop" if near(sl, t["exit"]) else "closed"
+        return t
