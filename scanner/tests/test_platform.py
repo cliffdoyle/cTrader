@@ -126,6 +126,47 @@ class CandleAlignmentTests(unittest.TestCase):
             self.assertEqual(rows, hours)
             self.assertLess(calls[0][1], t_end - 40_000 * 3600)  # resumed below what the cut-off run saved
 
+    def test_older_history_stops_where_the_brokers_history_begins_and_remembers_it(self):
+        from ictscan.chartdata import ChartData
+        t_end = 1797292800
+        first = t_end - 30_000 * 3600  # the broker has 1H candles from here on
+        calls = []
+
+        class Client:
+            def ensure_connected(self):
+                pass
+
+            def trendbars(self, sym, tf, start, end):
+                a, b = int(start.timestamp()), int(end.timestamp())
+                calls.append(a)
+                return [{"timestamp": datetime.fromtimestamp(t, timezone.utc).isoformat(), "open": 1, "high": 1, "low": 1,
+                         "close": 1, "volume": 1} for t in range(max(a, first), min(b, t_end - 1) + 1, 3600)]
+
+        with tempfile.TemporaryDirectory() as d:
+            charts = ChartData(Path(d) / "chart.db", store=None, client=Client())
+            list(charts.history_batches("EURUSD", "h1", t_end - 10 * 3600, t_end))
+            calls.clear()
+            rows = [r[0] for b in charts.history_batches("EURUSD", "h1", t_end - 400_000 * 3600, t_end) for r in b]  # 20 chunks back
+            self.assertEqual(rows[0], first)
+            self.assertLessEqual(len(calls), 3)  # 2 chunks with data + 1 empty (20,000 h ≥ 180 days), not all 20
+            calls.clear()
+            list(charts.history_batches("EURUSD", "h1", t_end - 400_000 * 3600, t_end))
+            self.assertEqual(calls, [])  # the start of the broker's history is remembered
+            # a cache that already starts where the broker's history starts: 180 empty days, then it stops
+            with mock.patch("ictscan.chartdata.EMPTY_STOP_S", 50_000 * 3600):
+                charts2 = ChartData(Path(d) / "chart2.db", store=None, client=Client())
+                list(charts2.history_batches("EURUSD", "h1", first, t_end))
+                calls.clear()
+                list(charts2.history_batches("EURUSD", "h1", t_end - 400_000 * 3600, t_end))
+                self.assertEqual(len(calls), 3)  # 3 empty chunks ≥ 50,000 h, not 19
+            # an empty weekend in front of the cache is not the start of the broker's history
+            charts3 = ChartData(Path(d) / "chart3.db", store=None, client=Client())
+            list(charts3.history_batches("EURUSD", "h1", first, t_end))
+            list(charts3.history_batches("EURUSD", "h1", first - 48 * 3600, t_end))  # 2 days with nothing in front
+            calls.clear()
+            list(charts3.history_batches("EURUSD", "h1", t_end - 400_000 * 3600, t_end))
+            self.assertTrue(calls)  # still asks for older candles: no "history starts here" from a weekend
+
 
 class AlertAndBacktestTests(unittest.TestCase):
     def test_alert_conditions(self):

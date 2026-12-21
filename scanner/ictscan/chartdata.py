@@ -21,6 +21,7 @@ NY = ZoneInfo("America/New_York")
 TF_SEC = {"m1": 60, "m5": 300, "m15": 900, "m30": 1800, "h1": 3600, "h4": 14400, "d1": 86400, "w1": 604800}
 MAX_BARS = 2000
 LATEST_TTL = 15  # seconds between refreshes of the newest bars per (symbol, tf)
+EMPTY_STOP_S = 180 * 86400  # older-history downloads stop after this long with no candles: the broker's history has begun
 # The Open API serves closed candles only; the forming one is built from the closed candles of this lower timeframe
 # since it opened plus that timeframe's own forming candle (down to the live minute).
 SUB_TF = {"m5": "m1", "m15": "m1", "m30": "m1", "h1": "m1", "h4": "h1", "d1": "h1", "w1": "d1"}
@@ -69,6 +70,9 @@ class ChartData:
         self.fresh = {}
         with closing(self._conn()) as c, c:
             c.executescript(SCHEMA)
+        with closing(self._conn()) as c:
+            # readers (charts, backtests) never wait for a download's writes, and writes don't wait for long reads
+            c.execute("PRAGMA journal_mode=WAL")
 
     def _conn(self):
         c = sqlite3.connect(self.path, timeout=30)
@@ -221,9 +225,10 @@ class ChartData:
                     # older history is fetched newest first: if a fetch is cut off (restart, lost connection) what was
                     # saved still joins the cached range, so the cache never has a hole and the next run resumes
                     if start < lo and not (edge and lo <= edge[0]):
-                        if not self._fetch_range(sym, tf, start, lo - 1, newest_first=True):
+                        if self._fetch_older(sym, tf, start, lo - 1):  # the broker's history starts here
                             with closing(self._conn()) as c, c:
-                                c.execute("INSERT OR REPLACE INTO edges VALUES (?,?,?)", (sym, tf, lo))
+                                first = c.execute("SELECT MIN(t) FROM candles WHERE symbol=? AND tf=?", (sym, tf)).fetchone()[0]
+                                c.execute("INSERT OR REPLACE INTO edges VALUES (?,?,?)", (sym, tf, first))
                     if end > hi + TF_SEC[tf]:
                         self._fetch_range(sym, tf, hi, end)
             with closing(self._conn()) as c:
@@ -242,11 +247,24 @@ class ChartData:
                     yield rows[i:i + size]
                 return
 
-    def _fetch_range(self, sym, tf, a, b, newest_first=False):
+    def _fetch_range(self, sym, tf, a, b):
         """Fetch [a, b] in chunks of about 20,000 candles so a multi-year request never holds them all in memory."""
         step = 20000 * TF_SEC[tf]
-        chunks = [(t, min(b, t + step - 1)) for t in range(a, b + 1, step)]
-        return sum(self._fetch(sym, tf, x, y) for x, y in (reversed(chunks) if newest_first else chunks))
+        return sum(self._fetch(sym, tf, t, min(b, t + step - 1)) for t in range(a, b + 1, step))
+
+    def _fetch_older(self, sym, tf, a, b):
+        """Fetch [a, b] newest chunk first. True when the broker's history has ended: nothing for EMPTY_STOP_S in a row
+        (then the rest is not requested — a broker whose 1m history starts in 2021 would otherwise be asked for every
+        empty minute back to the requested start, on every run), or the oldest 30+ days requested were empty."""
+        step = 20000 * TF_SEC[tf]
+        total = empty = 0
+        for x in reversed(range(a, b + 1, step)):
+            got = self._fetch(sym, tf, x, min(b, x + step - 1))
+            total += got
+            empty = 0 if got else empty + min(step, b + 1 - x)
+            if empty >= EMPTY_STOP_S:
+                return True
+        return empty >= 30 * 86400  # a short empty stretch (a weekend, a holiday) proves nothing
 
     # --- scanner store fallback ---
     def _from_store(self, sym, tf, n, before, store=None):

@@ -577,6 +577,7 @@ class OpenAPIClient:
         digits = digits_of(symbol)
         start_ms, to_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
         window, min_window = 1000 * sec * 1000, 10 * sec * 1000
+        full = window
         out = {}
         while to_ms >= start_ms:
             frm = max(start_ms, to_ms - window)
@@ -589,15 +590,17 @@ class OpenAPIClient:
                     raise
                 window //= 2
                 continue
-            if res.get("hasMore") and window > min_window:
+            bars = res.get("trendbar") or []
+            if res.get("hasMore") and bars and window > min_window:
                 window //= 2
                 continue
-            for tb in res.get("trendbar") or []:
+            for tb in bars:
                 bar = convert_trendbar(tb, digits)
                 out[bar["timestamp"]] = bar
             if frm <= start_ms:
                 break
             to_ms = frm - 1
+            window = min(full, window * 2)  # a smaller window was only needed for that stretch (e.g. before history began)
         return [out[k] for k in sorted(out)]
 
     def specs(self, names):

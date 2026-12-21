@@ -92,6 +92,15 @@ class PagingTests(unittest.TestCase):
         c = FakeClient(sorted(set(self.minutes(50) + later)))
         self.assertEqual(len(c.trendbars("EURUSD", "m5", self.start, self.start + timedelta(days=20))), 100)
 
+    def test_the_window_grows_back_after_a_dense_stretch(self):
+        """One dense stretch halves the window; the empty years before the broker's history must not then be paged in
+        tiny windows (that made a 1m download crawl for hours)."""
+        dense = self.minutes(1200, step=5)[-600:]  # 600 bars in the newest ~2 days
+        c = FakeClient(dense, chunk=300)
+        bars = c.trendbars("EURUSD", "m5", self.start - timedelta(days=400), self.start + timedelta(minutes=5 * 1200))
+        self.assertEqual(len(bars), 600)
+        self.assertLess(len(c.requests), 160)  # 400 days at the full window (1000 × 5m ≈ 3.5 days) ≈ 120; kept small ≈ 460
+
     def test_unknown_symbol_lists_close_matches(self):
         c = FakeClient([])
         c.symbols = {"US500": 1, "US30": 2}
