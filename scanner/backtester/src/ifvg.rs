@@ -53,6 +53,12 @@ pub struct Params {
     pub max_hold: usize,     // 5m candles before an open trade is left out (still open at the data's end)
     pub swing_n: usize,
     pub live: bool,          // live signals: a trade still running at the data's end is kept (outcome "open", r 0)
+    /// "playbook" (as written: any first tap since the day / window began, then a sweep, then the trigger) |
+    /// "reaction" (the user's reading, 2026-12-21: the manipulation leg itself makes the FIRST touch of an unmitigated
+    /// HTF FVG and the 1–5m inversion is the bounce off it; a liquidity sweep by that leg grades the setup A+).
+    pub entry_rule: String,
+    pub require_sweep: bool, // reaction: trade only after a sweep (playbook mode always waits for one)
+    pub min_grade: String,   // reaction: "A" (any) | "A+" (only setups whose leg swept liquidity)
 }
 impl Default for Params {
     fn default() -> Self {
@@ -62,7 +68,8 @@ impl Default for Params {
             sweep_side: "any".into(), eq_tol_atr: 0.1, eq_lookback_h: 48, trigger_tf: "m5".into(), leg_hours: 3.0,
             stop: "inversion".into(), min_stop_atr: 0.0, target: "liquidity".into(), min_rr: 1.5, tp_on: "body".into(),
             liq_lookback_h: 240, max_trades_day: 2, max_losses_day: 2, stop_after_win: true, news: true, news_block_min: 30,
-            asian_cost_mult: 2.0, max_hold: 2016, swing_n: 2, live: false,
+            asian_cost_mult: 2.0, max_hold: 2016, swing_n: 2, live: false, entry_rule: "playbook".into(), require_sweep: false,
+            min_grade: "A".into(),
         }
     }
 }
@@ -144,6 +151,7 @@ struct Cand {
     we: i64,
     bias_t: i64,
     liq_t: Option<i64>,
+    grade: &'static str, // reaction rule: "A+" (the leg swept liquidity) | "A"; "" in playbook mode
 }
 
 struct Side<'a> {
@@ -256,6 +264,29 @@ impl Side<'_> {
         lv
     }
 
+    /// Liquidity the manipulation leg took (reaction rule): a marked low intact at the window start (Asian / previous day /
+    /// prior NY / equal lows), else the highest 15m swing low confirmed before the leg began, at most `lookback` s old,
+    /// still intact then, and traded through by the leg ("recently engineered" liquidity).
+    fn leg_sweep(&self, lv: &Option<Levels>, tr: &Trig, lookback: i64) -> Option<Swept> {
+        if let Some(l) = lv {
+            if l.lmax.is_finite() && tr.leg_low < l.lmax {
+                return Some(Swept { level: l.lmax, kind: l.lkind, high: false, t: tr.leg_t1 });
+            }
+        }
+        let i0 = bisect_left_t(self.m5, tr.leg_t0);
+        let mut best: Option<f64> = None;
+        for sw in &self.m15_sw.1 {
+            let (c, b) = (self.m15[sw.conf], self.m15[sw.i]);
+            if c.e > tr.leg_t0 || b.t < tr.leg_t0 - lookback || sw.price <= tr.leg_low || best.is_some_and(|x| sw.price <= x) {
+                continue;
+            }
+            if self.min_low(bisect_left_t(self.m5, b.e), i0) > sw.price {
+                best = Some(sw.price);
+            }
+        }
+        best.map(|level| Swept { level, kind: "15m swing", high: false, t: tr.leg_t1 })
+    }
+
     /// Nearest untaken 1H swing high above `entry` that is at least `min_rr` × risk away (price on the body or wick),
     /// with the swing candle's open time.
     fn liquidity(&self, p: &Params, entry: f64, risk: f64, t: i64) -> Option<(f64, i64)> {
@@ -333,15 +364,17 @@ fn swept_by(b: &Bar, lv: &Option<Levels>) -> Option<Swept> {
     }
 }
 
-/// Single-timeframe trigger (5m or 15m): from the sweep on, the leg's newest bearish FVG; a close above it fires.
-fn scan_tf(tb: &[Bar], tb_secs: i64, jb0: usize, we: i64, lv: &Option<Levels>, leg_n: usize, out: &mut Vec<Trig>) {
+/// Single-timeframe trigger (5m or 15m): from the sweep on (`gate`; else from the window start), the leg's newest
+/// bearish FVG; a close above it fires.
+#[allow(clippy::too_many_arguments)]
+fn scan_tf(tb: &[Bar], tb_secs: i64, jb0: usize, we: i64, lv: &Option<Levels>, leg_n: usize, gate: bool, out: &mut Vec<Trig>) {
     let mut swept: Option<Swept> = None;
     let (mut low, mut li, mut gap): (f64, usize, Option<Gap>) = (f64::INFINITY, 0, None);
     let mut j = jb0;
     while j < tb.len() && tb[j].e <= we {
         let b = tb[j];
         if swept.is_none() {
-            swept = swept_by(&b, lv);
+            swept = if gate { swept_by(&b, lv) } else { Some(Swept { level: f64::NAN, kind: "", high: false, t: b.e }) };
             if swept.is_none() {
                 j += 1;
                 continue;
@@ -368,7 +401,7 @@ fn scan_tf(tb: &[Bar], tb_secs: i64, jb0: usize, we: i64, lv: &Option<Levels>, l
 /// "Highest FVG" trigger: during the leg into the level, the highest of 5m/4m/3m/2m/1m that has a bearish FVG in the leg
 /// is watched; a close of THAT timeframe above its newest gap fires. Only closed candles are used (no look-ahead).
 /// `m1` = the window's 1m candles plus look-back, already in this side's orientation; `m5w` = its 5m candles.
-fn scan_multi(m1: &[Bar], m5w: &[Bar], ws: i64, we: i64, lv: &Option<Levels>, leg_secs: i64, out: &mut Vec<Trig>) {
+fn scan_multi(m1: &[Bar], m5w: &[Bar], ws: i64, we: i64, lv: &Option<Levels>, leg_secs: i64, gate: bool, out: &mut Vec<Trig>) {
     if m1.len() < 3 {
         return;
     }
@@ -394,7 +427,7 @@ fn scan_multi(m1: &[Bar], m5w: &[Bar], ws: i64, we: i64, lv: &Option<Levels>, le
             }
         }
         if swept.is_none() {
-            swept = swept_by(&b, lv);
+            swept = if gate { swept_by(&b, lv) } else { Some(Swept { level: f64::NAN, kind: "", high: false, t: b.e }) };
             if swept.is_none() {
                 continue;
             }
@@ -453,6 +486,8 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
     if multi && s.m1.is_empty() {
         return;
     }
+    let reaction = p.entry_rule == "reaction";
+    let gate = !reaction || p.require_sweep;
     let leg_n = ((p.leg_hours * H as f64) / s.tb_secs as f64).round().max(2.0) as usize;
     let leg_secs = (p.leg_hours * H as f64) as i64;
     let first_local = (m5[0].t + ny_offset(m5[0].t)).div_euclid(DAY);
@@ -503,9 +538,9 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
             };
             if multi {
                 let m5w = &m5[bisect_left_t(m5, ws - leg_secs)..bisect_left_t(m5, we)];
-                scan_multi(&m1w, m5w, ws, we, &lv, leg_secs, &mut trigs);
+                scan_multi(&m1w, m5w, ws, we, &lv, leg_secs, gate, &mut trigs);
             } else {
-                scan_tf(tb, s.tb_secs, jb0, we, &lv, leg_n, &mut trigs);
+                scan_tf(tb, s.tb_secs, jb0, we, &lv, leg_n, gate, &mut trigs);
             }
             let since = if p.tap_since == "window" { ws } else { ds };
             let mult = if ny { 1.0 } else { p.asian_cost_mult };
@@ -517,6 +552,13 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                 }
                 let tap = if p.levels == "none" {
                     Some(Tap { t: since, lo: f64::NAN, hi: f64::NAN, tf: "", formed: 0 })
+                } else if reaction {
+                    // the leg into the level makes the zone's first touch (its 5m candle may open up to 5 min before
+                    // the leg's start); several zones → the highest timeframe, then the latest
+                    let rank = |tf: &str| match tf { "d1" => 3, "h4" => 2, _ => 1 };
+                    let i = s.taps.partition_point(|x| x.t < tr.leg_t0 - 300);
+                    s.taps[i..].iter().take_while(|x| x.t <= tr.leg_t1).filter(|x| tr.leg_low <= x.hi)
+                        .max_by_key(|x| (rank(x.tf), x.t)).copied()
                 } else {
                     let from = if p.tap_max_h > 0.0 { since.max(t - (p.tap_max_h * H as f64) as i64) } else { since };
                     let i = s.taps.partition_point(|x| x.t < from);
@@ -528,6 +570,17 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                     if s.m5_close.first_at_or_below(a, b, tap.lo - 1e-9).is_some() {
                         continue; // a 5m candle closed through the zone before the entry: it failed
                     }
+                }
+                // grade (reaction): A+ when the leg swept liquidity (a marked level or a recent 15m swing low)
+                let mut tr = tr.clone();
+                let mut grade = "";
+                if reaction {
+                    let sw = if !tr.sweep.kind.is_empty() && tr.sweep.t >= tr.leg_t0 { Some(tr.sweep) } else { s.leg_sweep(&lv, &tr, p.eq_lookback_h * H) };
+                    grade = if sw.is_some() { "A+" } else { "A" };
+                    if grade != "A+" && p.min_grade == "A+" {
+                        continue;
+                    }
+                    tr.sweep = sw.unwrap_or(Swept { level: f64::NAN, kind: "", high: false, t: tap.t });
                 }
                 let entry = tr.close;
                 if p.zone_max_atr > 0.0 && !tap.hi.is_nan() {
@@ -576,7 +629,7 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                 };
                 out.push(Cand {
                     t_entry: t, t_exit, i_entry: i5 - 1, i_exit: k_exit, entry, stop, tp, r, long, open, trig: tr.clone(), tap,
-                    window: if ny { "ny" } else { "asian" }, ws, we, bias_t: s.d1[k].t, liq_t,
+                    window: if ny { "ny" } else { "asian" }, ws, we, bias_t: s.d1[k].t, liq_t, grade,
                 });
             }
         }
@@ -598,13 +651,18 @@ fn evidence(c: &Cand, p: &Params) -> serde_json::Value {
         let high = tr.sweep.high == c.long; // a mirrored "high" is a real low
         serde_json::json!({"kind": tr.sweep.kind, "side": if high { "high" } else { "low" }, "level": tr.sweep.level * sg, "t": tr.sweep.t})
     });
-    serde_json::json!({
+    let mut ev = serde_json::json!({
         "window": c.window, "ws": c.ws, "we": c.we, "bias_t": c.bias_t, "zone": zone, "sweep": sweep,
         "leg": {"t0": tr.leg_t0, "p0": tr.leg_p0 * sg, "t1": tr.leg_t1, "p1": tr.leg_low * sg},
         "gap": {"tf_secs": tr.tf, "lo": glo, "hi": ghi, "t0": tr.gap_t0, "t1": tr.gap_t1},
         "inv": {"tf_secs": tr.tf, "t0": tr.t_open, "t1": tr.t},
         "liq_t": c.liq_t, "stop": p.stop, "target": p.target,
-    })
+    });
+    if !c.grade.is_empty() {
+        ev["grade"] = c.grade.into();
+        ev["rule"] = "reaction".into();
+    }
+    ev
 }
 
 /// Daily ATR(14) divided by the median of its last `n` values (1.0 = a normal day for that market).
@@ -628,13 +686,12 @@ fn with_side<R>(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &
     let m5_lo = RangeMin::new(m5s.iter().map(|b| b.l).collect());
     let max_age = (p.zone_age_days * DAY as f64) as i64;
     let mut tp_list = Vec::new();
-    let tfs: &[(&'static str, &[Bar])] = match p.levels.as_str() {
-        "h4d1" => &[("h4", &h4s), ("d1", &d1s)],
-        "d1" => &[("d1", &d1s)],
-        "none" => &[],
-        _ => &[("h1", &h1s), ("h4", &h4s), ("d1", &d1s)],
+    let tfs: Vec<(&'static str, &[Bar])> = match p.levels.as_str() {
+        "all" => vec![("h1", &h1s), ("h4", &h4s), ("d1", &d1s)],
+        // any combination of "h1" / "h4" / "d1", e.g. "h4d1", "h1h4", "h4"
+        l => [("h1", &h1s[..]), ("h4", &h4s[..]), ("d1", &d1s[..])].into_iter().filter(|(n, _)| l.contains(n)).collect(),
     };
-    for (name, htf) in tfs {
+    for (name, htf) in &tfs {
         taps(htf, name, &m5s, &m5_lo, max_age, p.zone_min_atr, &mut tp_list);
     }
     tp_list.sort_by_key(|x| x.t);
@@ -835,7 +892,7 @@ mod tests {
         let m1: Vec<Bar> = p.iter().enumerate().map(|(i, &(o, h, l, c))| bar(i as i64 * 60, 60, o, h, l, c)).collect();
         let m5 = aggregate(&m1, 300);
         let mut out = Vec::new();
-        scan_multi(&m1, &m5, 0, 3600, &None, 3600, &mut out);
+        scan_multi(&m1, &m5, 0, 3600, &None, 3600, true, &mut out);
         assert_eq!(out.len(), 1);
         let t = &out[0];
         // the 1m chart had a gap whose top (108) the 7th minute's close (108.5) cleared — but the 2m gap is higher-timeframe,

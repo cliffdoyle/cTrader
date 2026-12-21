@@ -219,10 +219,24 @@ STRATEGIES = {
             "bias_body": {"label": "Indecision: body < (× range)", "type": "number", "default": 0.3, "min": 0, "max": 0.9, "step": 0.05,
                           "help": "If yesterday's daily body is smaller than this share of its high–low range, it is "
                                   "indecision and the day is skipped. Playbook: 0.30 (test 0.20–0.40)."},
-            "levels": {"label": "HTF levels", "type": "choice", "default": "all", "choices": ["all", "h4d1", "d1", "none"],
-                       "labels": ["1H + 4H + daily FVGs", "4H + daily FVGs", "Daily FVGs only", "Off — no tap needed"],
+            "levels": {"label": "HTF levels", "type": "choice", "default": "all",
+                       "choices": ["all", "h4d1", "h1h4", "h1d1", "h1", "h4", "d1", "none"],
+                       "labels": ["1H + 4H + daily FVGs", "4H + daily FVGs", "1H + 4H FVGs", "1H + daily FVGs", "1H FVGs only",
+                                  "4H FVGs only", "Daily FVGs only", "Off — no tap needed"],
                        "help": "Which fair value gaps count as the higher-timeframe level that price must tap (first "
                                "touch, in the bias direction) before the entry."},
+            "entry_rule": {"label": "Entry rule", "type": "choice", "default": "playbook", "choices": ["playbook", "reaction"],
+                           "labels": ["Playbook (tap since the day began → sweep → trigger)", "Reaction off the FVG (live rule)"],
+                           "help": "Reaction: the leg into the level must make the FIRST touch of an unmitigated HTF FVG "
+                                   "(any age up to the max age) and the 1–5m inversion is the bounce off it; the stop goes "
+                                   "beyond that leg. A sweep of liquidity by the leg (marked level or a recent 15m swing) "
+                                   "grades the setup A+, else A. Tap-since and tap-age settings do not apply."},
+            "require_sweep": {"label": "Reaction: sweep required", "type": "bool", "default": False,
+                              "help": "Reaction rule only: wait for a marked level to be swept in the window before looking "
+                                      "for the leg (as the playbook does)."},
+            "min_grade": {"label": "Reaction: minimum grade", "type": "choice", "default": "A", "choices": ["A", "A+"],
+                          "labels": ["A (any reaction)", "A+ only (the leg swept liquidity)"],
+                          "help": "Reaction rule only: trade every reaction, or only those whose leg took liquidity."},
             "tap_since": {"label": "Tap must happen since", "type": "choice", "default": "day", "choices": ["day", "window"],
                           "labels": ["Start of the trading day", "Start of the window"],
                           "help": "How recent the level tap must be: any time since 17:00 NY (the trading day), or inside "
