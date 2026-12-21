@@ -66,6 +66,9 @@ def _post(url, headers, body, timeout=180):  # thinking models (DeepSeek V4) can
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — fixed provider URL
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
+        if e.code == 402:
+            where = "https://platform.deepseek.com/top_up" if "deepseek" in url else "the AI provider's billing page"
+            raise AIError(f"The AI account has no credit left — top it up at {where}, then ask again.") from None
         raise AIError(f"AI provider error {e.code}: {e.read()[:300].decode(errors='replace')}") from None
     except (urllib.error.URLError, TimeoutError) as e:
         raise AIError(f"AI provider not reachable: {e}") from None
