@@ -26,6 +26,7 @@ export function SetupCard({ data, loading, active, onPick, onRefresh }: {
             {dir && <span className={`badge ${dir}`}>{dir}</span>}
             {data?.bias && <span className="badge soft">Daily {data.bias}</span>}
             {!data?.bias && <span className="badge soft">No daily bias</span>}
+            {data?.stage && <span className="badge live-dot">{data.stage}</span>}
           </div>
         </div>
       </div>

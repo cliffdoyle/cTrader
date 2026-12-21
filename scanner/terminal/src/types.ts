@@ -93,7 +93,9 @@ export type Highlight =
   | { type: "zone"; low: number; high: number; dir?: string; label?: string }
   | { type: "level"; price: number; label?: string }
   | { type: "range"; low: number; high: number; label?: string }
-  | { type: "position"; entry: number; stop: number; target?: number | null; dir?: string };
+  | { type: "position"; entry: number; stop: number; target?: number | null; dir?: string;
+      /** draw from this time (a trade's entry) instead of the last 120 candles; `levels` adds tagged SL / TP lines */
+      t0?: number; levels?: boolean };
 
 export type CheckItem = {
   id: string;
@@ -107,6 +109,7 @@ export type CheckItem = {
 export type Analysis = {
   symbol: string;
   bias: string | null;
+  stage?: string | null;
   score: number | null;
   checklist: CheckItem[];
   as_of: string | null;

@@ -34,11 +34,13 @@ from .trading import trading_day
 log = logging.getLogger("ictscan.ifvg")
 
 # Live rule (2026-12-21, user + backtest NAS100/XAUUSD/US30/US500 2020→2026, files/audit): the manipulation leg makes the
-# first touch of an unmitigated 4H FVG in the NY morning, A+ only (the leg swept liquidity), the zone holds, entry on the
-# highest 1–5m inversion, stop beyond the leg (at least 2× the 5m ATR), target 1H liquidity ≥ 2R.
-# 471 trades, 30.4 % wins, +0.18 R/trade, PF 1.25 (2020–23 +0.10, 2024→ +0.27); every market positive (US500 +0.04).
+# first touch of an unmitigated, obvious 4H FVG (≥ 1× the 4H ATR) in the NY morning, A+ only (the leg swept liquidity),
+# the zone holds, entry on the highest 1–5m inversion, stop beyond the leg (at least 2× the 5m ATR), target 1H liquidity ≥ 2R.
+# 94 trades, 36.2 % wins, +0.61 R/trade, PF 1.92 (2020–23 +0.41, 2024→ +0.77); every market positive. Without the FVG
+# size rule: 471 trades, +0.18 R.
 PARAMS = {"windows": "ny", "bias": "daily", "bias_body": 0.3, "levels": "h4", "entry_rule": "reaction", "min_grade": "A+",
           "h1_trend": False,  # 1H zones + 4H trend and "any time" were tested 2026-12-21 and lose (README)
+          "zone_min_atr": 1.0,  # only obvious FVGs: at least as tall as an average 4H candle
           "require_sweep": False, "zone_hold": True, "tap_since": "day", "zone_age_days": 15.0,  # ≤ the 20 days of 5m kept live
           "sweep_asian": True, "sweep_pd": True, "sweep_ny": True, "sweep_eq": True, "sweep_side": "any", "eq_tol_atr": 0.1,
           "trigger_tf": "auto", "stop": "leg", "min_stop_atr": 2.0, "target": "liquidity", "min_rr": 2.0, "tp_on": "body",
@@ -377,7 +379,8 @@ class LiveIFVG:
         return rows
 
     def analysis(self, sym):
-        """The terminal's setup card for one market: the playbook's four steps now (same shape as before)."""
+        """The terminal's setup card for one market: the reaction rule's eight checks now (the trade screenshot's numbering);
+        steps 7–8 are set at the entry."""
         r = self.state.get(sym)
         st = (r or {}).get("status") or {}
         w = st.get("window") or {}
@@ -393,36 +396,52 @@ class LiveIFVG:
         when = f"{wname} window {ny(w['ws'])}–{ny(w['we'])} NY" + (" (open now)" if w.get("active") else " (next)") if w else "—"
         side = next((s for s in ("long", "short") if (st.get(s) or {}).get("bias")), None)
         s = st.get(side) or {} if side else {}
-        add("bias", "Daily bias", "pass" if side else "fail",
-            f"Yesterday's daily candle gives a {side} bias · {when}" if side else f"No qualifying daily candle (indecision) · {when}", tf="d1")
-        tap = s.get("tap") if side else None
-        zone_dir = "bullish" if side == "long" else "bearish"
-        add("tap", "HTF FVG tapped", "pass" if tap else "fail",
-            f"{tap['tf'].upper()} {zone_dir} FVG {fmt(tap['lo'])}–{fmt(tap['hi'])} tapped at {ny(tap['t'])} NY" if tap
-            else "No 1H/4H/D FVG in the bias direction tapped since 17:00 NY",
-            {"type": "zone", "low": tap["lo"], "high": tap["hi"], "dir": zone_dir, "label": f"{tap['tf'].upper()} FVG"} if tap else None,
-            tap["tf"] if tap else None)
-        sw = s.get("sweep") if side else None
-        lv = st.get("levels") or {}
-        if sw and sw.get("kind"):
-            add("sweep", "Liquidity swept in the window", "pass", f"{sw['kind'].capitalize()} {sw['side']} {fmt(sw['level'])} swept ({ny(sw['t'])} NY)",
-                {"type": "level", "price": sw["level"], "label": f"{sw['kind']} {sw['side']}"}, "m5")
-        else:
-            hi, lo = lv.get("high"), lv.get("low")
-            marks = " · ".join(f"{x['kind']} {k} {fmt(x['price'])}" for k, x in (("high", hi), ("low", lo)) if x)
-            add("sweep", "Liquidity swept in the window", "fail" if w.get("active") else "info",
-                ("Waiting for a sweep of " if w.get("active") else "Marked levels: ") + (marks or "no marked level"),
-                {"type": "range", "low": lo["price"], "high": hi["price"], "label": "Marked levels"} if hi and lo else None, "m5")
-        tr = next((t for t in r.get("trades") or [] if t["outcome"] == "open"), None)
-        add("trigger", "Inversion entry (1–5m)", "pass" if tr else "fail",
-            f"{tr['dir']} entry {fmt(tr['entry'])}, stop {fmt(tr['stop'])}, target {fmt(tr['target'])}" if tr
-            else "Waiting for the inversion of the down/up leg's FVG after the sweep",
+        tr = next((t for t in r.get("trades") or [] if t["outcome"] == "open" and t["dir"] == side), None)
+        ev = (tr or {}).get("ev") or {}
+        su = (s.get("setup") if side else None) or ({"zone": ev.get("zone"), "leg": ev.get("leg"), "sweep": ev.get("sweep"), "held": True,
+                                                     "grade": ev.get("grade")} if tr else None)
+        zdir = "bullish" if side == "long" else "bearish"
+        min_atr = PARAMS.get("zone_min_atr") or 0
+        add("bias", "1 · Daily bias", "pass" if side else "fail",
+            f"Yesterday's close {'above' if side == 'long' else 'below'} the close before it → {side}s · {when}" if side
+            else f"No bias: yesterday's daily candle is indecision or both ways · {when}", tf="d1")
+        z = (su or {}).get("zone")
+        size = f" · {z['size_atr']:.1f}× ATR" if z and z.get("size_atr") else ""
+        add("zone", f"2 · Obvious 4H FVG (≥ {min_atr:g}× ATR)", "pass" if z else "fail",
+            f"{z['tf'].upper()} {zdir} FVG {fmt(z['lo'])}–{fmt(z['hi'])}{size}, formed {ny(z['formed'])} NY" if z
+            else f"Waiting for the leg to reach an untouched 4H {zdir} FVG at least {min_atr:g}× the 4H ATR tall",
+            {"type": "zone", "low": z["lo"], "high": z["hi"], "dir": zdir, "label": f"{z['tf'].upper()} FVG"} if z else None, "h4")
+        leg = (su or {}).get("leg")
+        add("touch", "3 · First touch, made by the leg", "pass" if z else "fail",
+            f"First touched {ny(z['tap_t'])} NY by the leg {fmt(leg['p0'])} → {fmt(leg['p1'])}" if z and leg else "—",
+            {"type": "level", "price": leg["p1"], "label": "leg low" if side == "long" else "leg high"} if leg else None, "m5")
+        held = bool(su and su.get("held"))
+        far = (z["lo"] if side == "long" else z["hi"]) if z else None
+        add("hold", "4 · Zone holds", "pass" if held and z else "fail",
+            f"No 5m close {'below' if side == 'long' else 'above'} {fmt(far)} since the touch" if held and z
+            else (f"A 5m candle closed beyond {fmt(far)}: the zone failed" if su and z else "—"), None, "m5")
+        swp = (su or {}).get("sweep")
+        add("sweep", "5 · Liquidity swept by the leg (A+)", "pass" if swp else "fail",
+            f"{swp['kind'].capitalize()} {swp['side']} {fmt(swp['level'])} taken by the leg" if swp
+            else ("The leg has not taken a marked level or a recent 15m swing yet" if su else "—"),
+            {"type": "level", "price": swp["level"], "label": f"{swp['kind']} {swp['side']}"} if swp else None, "m5")
+        rr = abs(tr["target"] - tr["entry"]) / max(abs(tr["entry"] - tr["stop"]), 1e-12) if tr else None
+        g = ev.get("gap") or {}
+        add("trigger", "6 · IFVG entry (1–5m)", "pass" if tr else "fail",
+            f"{g.get('tf_secs', 0) // 60}m IFVG {fmt(g['lo'])}–{fmt(g['hi'])} closed through → {side} {fmt(tr['entry'])} at {ny(tr['t_entry'])} NY"
+            if tr and g.get("lo") is not None else ("Waiting for the highest 1–5m FVG of the leg to be inverted" if su else "—"),
             {"type": "position", "entry": tr["entry"], "stop": tr["stop"], "target": tr["target"], "dir": tr["dir"]} if tr else None, "m1")
+        add("stop", "7 · Stop beyond the leg", "pass" if tr else "info",
+            f"{fmt(tr['stop'])} (leg {fmt(leg['p1'])} incl. spread, at least {PARAMS['min_stop_atr']:g}× the 5m ATR)" if tr and leg
+            else f"Set at the entry: beyond the leg's {'low' if side != 'short' else 'high'}, at least {PARAMS['min_stop_atr']:g}× the 5m ATR")
+        add("target", "8 · Target 1H liquidity", "pass" if tr else "info",
+            f"{fmt(tr['target'])} · {rr:.1f}R" if tr else f"Set at the entry: the nearest untaken 1H swing at least {PARAMS['min_rr']:g}R away")
         scored = [i for i in items if i["status"] in ("pass", "fail")]
         score = round(100 * sum(i["status"] == "pass" for i in scored) / len(scored)) if scored else None
+        stage = "trade running" if tr else "A+ ready — wait for the IFVG" if s.get("ready") else None
         return {"symbol": sym, "bias": {"long": "bullish", "short": "bearish"}.get(side), "score": score, "checklist": items,
-                "as_of": datetime.fromtimestamp(r["t"], timezone.utc).isoformat(),
-                "note": "IFVG playbook, live from the Rust engine (bias → HTF FVG tap → sweep → inversion)."}
+                "as_of": datetime.fromtimestamp(r["t"], timezone.utc).isoformat(), "stage": stage,
+                "note": "IFVG reaction rule, live from the Rust engine — the same eight checks as the alerts and the trade screenshots."}
 
     def setups(self, now=None):
         """The A+ setups valid right now, newest first: waiting for the IFVG ("ready"), or triggered with the engine's trade

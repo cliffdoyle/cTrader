@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw, Sparkles, X } from "lucide-react";
+import { ArrowLeft, CandlestickChart, Info, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import { api } from "../api";
 import { useTheme } from "../lib/theme";
 import { fmtPrice } from "../lib/time";
+import { leaveTradeFocus, openTradeOnChart, type TradeFocus } from "../lib/tradeFocus";
 import type { JournalTrade, TradeAdvice } from "../types";
 
 const nyTime = (unix: number) => new Date(unix * 1000).toLocaleString("en-GB", { timeZone: "America/New_York", weekday: "short", day: "2-digit",
@@ -53,10 +54,10 @@ export function TradesCard() {
       {rows && !rows.length && <div className="empty small pad">No executed trades yet.</div>}
       {!!sorted.length && (
         <table className="table compact trades-table">
-          <thead><tr><th>Market</th><th>Side</th><th>Opened (NY)</th><th>Time in trade</th><th>Result</th></tr></thead>
+          <thead><tr><th>Market</th><th>Side</th><th>Opened (NY)</th><th>Time in trade</th><th>Result</th><th /></tr></thead>
           <tbody>
             {sorted.map((t) => (
-              <tr key={t.id} className="clickable" onClick={() => setOpen(t.id)}>
+              <tr key={t.id} className="clickable" title="Open on the chart" onClick={() => openTradeOnChart(t)}>
                 <td><b>{t.symbol}</b>{t.ev?.grade && <span className="badge soft grade">{t.ev.grade}</span>}</td>
                 <td><span className={`badge ${t.side}`}>{t.dir}</span></td>
                 <td className="small">{nyTime(t.opened)}</td>
@@ -65,6 +66,8 @@ export function TradesCard() {
                   {t.status === "open" && <span className="badge live-dot">open</span>}{" "}
                   <b>{signed(t.r)}R</b> <span className="small">{t.pnl != null ? signed(t.pnl) : ""}</span>
                 </td>
+                <td className="actions"><button className="icon-btn" title="Details, chart image and AI" onClick={(e) => { e.stopPropagation(); setOpen(t.id); }}>
+                  <Info size={14} /></button></td>
               </tr>
             ))}
           </tbody>
@@ -122,7 +125,8 @@ function TradeDetail({ t, ai, onClose }: { t: JournalTrade; ai: boolean; onClose
         <header>
           <b>{t.symbol} {t.dir === "long" ? "Long" : "Short"} · {t.lots ?? "—"} lots · {nyTime(t.opened)} NY
             {live ? <span className="badge live-dot">open</span> : <span className="badge soft">{t.outcome || t.status}</span>}</b>
-          <span className="modal-actions"><a className="ghost-btn small" href={url} target="_blank" rel="noreferrer">Open full size</a>
+          <span className="modal-actions"><button className="ghost-btn small" onClick={() => openTradeOnChart(t)}><CandlestickChart size={13} /> Open on chart</button>
+            <a className="ghost-btn small" href={url} target="_blank" rel="noreferrer">Open full size</a>
             <button className="icon-btn" onClick={onClose}><X size={15} /></button></span>
         </header>
         <div className="modal-grid">
@@ -168,6 +172,42 @@ function TradeDetail({ t, ai, onClose }: { t: JournalTrade; ai: boolean; onClose
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** On the chart, for a trade opened from the Trades list: live P/L, R and time in trade, details, and the way back. */
+export function TradeFocusBar({ focus, ai }: { focus: TradeFocus; ai: boolean }) {
+  const [t, setT] = useState<JournalTrade | null>(null);
+  const [now, setNow] = useState(Date.now() / 1000);
+  const [details, setDetails] = useState(false);
+  useEffect(() => {
+    let off = false;
+    const load = () => api.get<JournalTrade>(`/trade/trades/${focus.id}`).then((r) => !off && setT(r)).catch(() => {});
+    load();
+    const a = window.setInterval(() => document.visibilityState === "visible" && load(), 2000);
+    const b = window.setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => {
+      off = true;
+      window.clearInterval(a);
+      window.clearInterval(b);
+    };
+  }, [focus.id]);
+  const live = !t || t.status === "open";
+  const end = live ? now : t?.closed ?? now;
+  return (
+    <div className={`trade-focus ${tone(t?.pnl)}`}>
+      <button className="ghost-btn" onClick={() => leaveTradeFocus()} title="Back to where you were"><ArrowLeft size={14} /> Back to trades</button>
+      <b>{focus.symbol} {focus.dir}</b>
+      {live ? <span className="badge live-dot">open</span> : <span className="badge soft">{t?.outcome || t?.status}</span>}
+      <span className="mono small">E {focus.entry} · SL {focus.sl ?? "—"} · TP {focus.tp ?? "—"}</span>
+      <span className="grow" />
+      <span className="small muted">{duration(end - focus.opened)}</span>
+      <b className={`focus-pnl ${tone(t?.pnl)}`}>{t?.pnl != null ? signed(t.pnl) : "…"} {t?.plan.currency || ""}</b>
+      <span className={`small ${tone(t?.r)}`}>{signed(t?.r)}R</span>
+      <button className="icon-btn" title="Details, chart image and AI" onClick={() => setDetails(true)} disabled={!t}><Info size={14} /></button>
+      <button className="icon-btn" title="Close the trade view (stay on the chart)" onClick={() => { leaveTradeFocus(false); window.dispatchEvent(new Event("nova-focus")); }}><X size={14} /></button>
+      {details && t && <TradeDetail t={t} ai={ai} onClose={() => setDetails(false)} />}
     </div>
   );
 }

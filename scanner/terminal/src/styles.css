@@ -654,6 +654,14 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .advice-box .badge { background: var(--ink); color: var(--ink-text); }
 .advice-box.exit .badge { background: var(--down); color: #fff; }
 .advice-box.protect .badge, .advice-box.reduce .badge { background: var(--gold-deep); color: #fff; }
+/* a trade opened on the chart from the Trades list */
+.trade-focus { position: absolute; z-index: 6; top: 36px; left: 12px; right: 82px; display: flex; align-items: center; gap: 10px;
+  padding: 6px 10px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line2); box-shadow: var(--shadow); font-size: 12.5px; }
+.trade-focus .ghost-btn { height: 28px; font-size: 12px; }
+.trade-focus .focus-pnl { font-size: 15px; font-variant-numeric: tabular-nums; }
+.trade-focus .focus-pnl.up, .trade-focus .up { color: var(--up); }
+.trade-focus .focus-pnl.down, .trade-focus .down { color: var(--down); }
+@media (max-width: 900px) { .trade-focus { right: 12px; flex-wrap: wrap; } .trade-focus .mono { display: none; } }
 
 /* strategy lab */
 .lab-periods { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }

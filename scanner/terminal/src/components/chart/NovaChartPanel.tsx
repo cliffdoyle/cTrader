@@ -75,9 +75,15 @@ function highlightOverlays(h: Highlight | null, p: Palette, t0: number, t1: numb
     case "level":
       return [{ kind: "hline", p: h.price, color: gold, width: 1.5, label: h.label, tag: true }];
     case "position": {
-      const out: Overlay[] = [{ kind: "rect", t0, t1, p0: h.entry, p1: h.stop, fill: "#d1434326" }];
-      if (h.target) out.push({ kind: "rect", t0, t1, p0: h.entry, p1: h.target, fill: "#1f9d5526" });
-      out.push({ kind: "hline", p: h.entry, color: p.labelText, tag: true, label: "Entry" });
+      const s = h.t0 ?? t0;
+      const out: Overlay[] = [{ kind: "rect", t0: s, t1, p0: h.entry, p1: h.stop, fill: "#d1434326" }];
+      if (h.target) out.push({ kind: "rect", t0: s, t1, p0: h.entry, p1: h.target, fill: "#1f9d5526" });
+      out.push({ kind: "hline", p: h.entry, t0: h.t0, color: p.labelText, tag: true, label: "Entry" });
+      if (h.levels) {
+        out.push({ kind: "hline", p: h.stop, t0: h.t0, color: "#d14343", tag: true, label: "SL" });
+        if (h.target) out.push({ kind: "hline", p: h.target, t0: h.t0, color: "#1f9d55", tag: true, label: "TP" });
+        if (h.t0) out.push({ kind: "marker", t: h.t0, p: h.entry, text: "Entry", color: p.labelText, below: h.dir === "long" });
+      }
       return out;
     }
   }

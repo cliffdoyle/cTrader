@@ -72,6 +72,8 @@ def rule_lines(t, ev, digits):
     z = ev.get("zone")
     if z:
         txt = f"2 · Zone: {TF_NAME.get(TF_SEC.get(z['tf'], 0), z['tf'])} {'bullish' if long else 'bearish'} FVG {f(z['lo'])}–{f(z['hi'])}, formed {hm(z['formed'])}"
+        if z.get("size_atr"):
+            txt += f" · {z['size_atr']:.1f}× ATR" + (f" (min {ev['zone_min_atr']:g}×)" if ev.get("zone_min_atr") else "")
         if z["tf"] == "h1" and ev.get("h1_trend"):
             txt += " · 4H structure with the bias"
         out.append((True, txt))

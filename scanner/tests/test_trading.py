@@ -320,6 +320,7 @@ def scan_result(now, tap_t=None, sweep=False, trades=(), ready=False):
             "ready": {"grade": "A+", "zone": {"tf": "h4", "lo": 100.0, "hi": 110.0, "formed": 7, "tap_t": now - 600},
                       "leg": {"t0": now - 1800, "p0": 118.0, "t1": now - 300, "p1": 104.0},
                       "sweep": {"kind": "Asian session", "side": "low", "level": 106.0}} if ready else None}
+    side["setup"] = {**side["ready"], "held": True} if ready else None
     return {"status": {"window": {"name": "ny", "ws": WS, "we": WS + 12600, "active": True},
                        "levels": {"high": {"price": 120.0, "kind": "previous day"}, "low": {"price": 95.0, "kind": "Asian session"}},
                        "long": side, "short": {"bias": False, "bias_t": 0, "tap": None, "sweep": None}},
@@ -415,14 +416,21 @@ class LiveIFVGTests(unittest.TestCase):
 
     def test_setup_card_and_board(self):
         now = 1797431100
-        tr = {"dir": "long", "t_entry": now, "entry": 105.0, "stop": 100.0, "target": 115.0, "outcome": "open", "r": 0, "exit": 0, "t_exit": 0}
+        ev = {"rule": "reaction", "grade": "A+", "zone": {"tf": "h4", "lo": 100.0, "hi": 110.0, "formed": 7, "tap_t": now - 600, "size_atr": 1.3},
+              "leg": {"t0": now - 1800, "p0": 118.0, "t1": now - 300, "p1": 104.0}, "sweep": {"kind": "Asian session", "side": "low", "level": 106.0},
+              "gap": {"tf_secs": 180, "lo": 104.5, "hi": 104.9}}
+        tr = {"dir": "long", "t_entry": now, "entry": 105.0, "stop": 100.0, "target": 115.0, "outcome": "open", "r": 0, "exit": 0, "t_exit": 0, "ev": ev}
         self.scan("NAS100", scan_result(now, tap_t=now - 7200, sweep=True, trades=[tr]), now + 30)
-        self.scan("EURUSD", scan_result(now, tap_t=now - 60), now + 30)
-        a = self.live.analysis("NAS100")
-        self.assertEqual(([i["status"] for i in a["checklist"]], a["bias"], a["score"]), (["pass"] * 4, "bullish", 100))
+        self.scan("EURUSD", scan_result(now, tap_t=now - 60, ready=True), now + 30)
+        a = self.live.analysis("NAS100")  # the trade runs: all eight rules met
+        self.assertEqual(([i["status"] for i in a["checklist"]], a["bias"], a["score"], a["stage"]), (["pass"] * 8, "bullish", 100, "trade running"))
         self.assertEqual(a["checklist"][1]["highlight"], {"type": "zone", "low": 100.0, "high": 110.0, "dir": "bullish", "label": "H4 FVG"})
-        self.assertEqual(a["checklist"][3]["highlight"]["type"], "position")
-        self.assertEqual([(r["symbol"], r["stage"]) for r in self.live.board()], [("NAS100", "entry"), ("EURUSD", "tap")])
+        self.assertIn("1.3× ATR", a["checklist"][1]["detail"])
+        self.assertEqual(a["checklist"][5]["highlight"]["type"], "position")
+        b = self.live.analysis("EURUSD")  # ready: 1–5 met, waiting for the IFVG; 7–8 are set at the entry
+        self.assertEqual([i["status"] for i in b["checklist"]], ["pass"] * 5 + ["fail", "info", "info"])
+        self.assertEqual(b["stage"], "A+ ready — wait for the IFVG")
+        self.assertEqual([(r["symbol"], r["stage"]) for r in self.live.board()], [("NAS100", "entry"), ("EURUSD", "ready")])
 
     def test_the_day_open_is_the_first_minute_after_17_new_york(self):
         from ictscan.trading import trading_day

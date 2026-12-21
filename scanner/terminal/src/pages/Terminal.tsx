@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Flag } from "lucide-react";
 import { api } from "../api";
 import type { AIStatus, Analysis, CheckItem, Highlight, PriceAlert, Quote, ScanEngine, ScanRow, SymbolInfo, TF } from "../types";
@@ -12,6 +12,8 @@ import { SizeCard } from "../components/panels/SizeCard";
 import { AIReviewPanel } from "../components/panels/AIReview";
 import { CommunityVote } from "../components/panels/CommunityVote";
 import { TF_LABEL } from "../lib/time";
+import { tradeFocus, type TradeFocus } from "../lib/tradeFocus";
+import { TradeFocusBar } from "../components/TradeJournal";
 
 export function Terminal({ symbols, quotes, ai, admin }: { symbols: SymbolInfo[]; quotes: Record<string, Quote>; ai: AIStatus | null; admin?: boolean }) {
   const [symbol, setSymbol] = useState(() => localStorage.getItem("nova.sym") || "NAS100");
@@ -29,6 +31,13 @@ export function Terminal({ symbols, quotes, ai, admin }: { symbols: SymbolInfo[]
   const [aiOpen, setAiOpen] = useState(false);
   const [alerts, setAlerts] = useState<PriceAlert[]>([]);
   const layerRef = useRef<DrawingLayer | null>(null);
+  // a trade opened from the Trades list: its entry / SL / TP on the chart and a live bar with the way back
+  const [focus, setFocus] = useState<TradeFocus | null>(() => (admin ? tradeFocus() : null));
+  useEffect(() => {
+    const f = () => setFocus(admin ? tradeFocus() : null);
+    window.addEventListener("nova-focus", f);
+    return () => window.removeEventListener("nova-focus", f);
+  }, [admin]);
   // Nova is the default engine since phase 2 (a new key, so the earlier saved "classic" does not stick)
   const [engine, setEngine] = useState<"classic" | "nova">(() => (localStorage.getItem("nova.engine.v2") === "classic" ? "classic" : "nova"));
   useEffect(() => localStorage.setItem("nova.engine.v2", engine), [engine]);
@@ -105,6 +114,9 @@ export function Terminal({ symbols, quotes, ai, admin }: { symbols: SymbolInfo[]
   const onSelection = useCallback((d: Drawing | null) => setSelection(d), []);
   const onDrawings = useCallback((items: Drawing[]) => setDrawings(items), []);
 
+  const focusHl = useMemo<Highlight | null>(() => (focus && sym && focus.symbol === sym.symbol
+    ? { type: "position", entry: focus.entry, stop: focus.sl ?? focus.entry, target: focus.tp, dir: focus.dir, t0: focus.opened, levels: true }
+    : null), [focus, sym]);
   if (!sym) return <div className="page"><div className="empty">Loading markets…</div></div>;
   const liveCount = Object.values(quotes).filter((q) => q.live).length;
 
@@ -115,7 +127,7 @@ export function Terminal({ symbols, quotes, ai, admin }: { symbols: SymbolInfo[]
     </div>
   );
   const panelProps = {
-    sym, tf, setTf, quote: quotes[sym.symbol], highlight, onSelection, onDrawings,
+    sym, tf, setTf, quote: quotes[sym.symbol], highlight: focusHl || highlight, onSelection, onDrawings,
     aiOpen, onAI: () => setAiOpen((v) => !v), alerts, onAlertAt: alertAt, headExtra: engineToggle, canTrade: admin,
     left: (
       <>
@@ -124,9 +136,14 @@ export function Terminal({ symbols, quotes, ai, admin }: { symbols: SymbolInfo[]
           onClick={() => toggleFlag(sym.symbol)}><Flag size={15} /></button>
       </>
     ),
-    overlay: aiOpen && (
-      <AIReviewPanel status={ai} symbol={sym.symbol} tf={tf} tfLabel={TF_LABEL[tf]} analysis={analysis} drawings={drawings}
-        active={activeCheck} onPick={pickCheck} onClose={() => setAiOpen(false)} />
+    overlay: (
+      <>
+        {focus && <TradeFocusBar focus={focus} ai={!!ai?.configured} />}
+        {aiOpen && (
+          <AIReviewPanel status={ai} symbol={sym.symbol} tf={tf} tfLabel={TF_LABEL[tf]} analysis={analysis} drawings={drawings}
+            active={activeCheck} onPick={pickCheck} onClose={() => setAiOpen(false)} />
+        )}
+      </>
     ),
     bottomRight: <CommunityVote symbol={sym.symbol} />,
   };

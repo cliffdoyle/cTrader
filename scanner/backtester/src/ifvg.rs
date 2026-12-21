@@ -96,11 +96,12 @@ struct Tap {
     hi: f64,
     tf: &'static str,
     formed: i64,
+    size_atr: f64, // the gap's height ÷ its timeframe's ATR(14) at the third candle ("how obvious")
 }
 
 /// First touch of every bullish FVG on `htf` (within `max_age` seconds of forming), oldest first.
 fn taps(htf: &[Bar], tf: &'static str, m5: &[Bar], m5_lo: &RangeMin, max_age: i64, min_atr: f64, out: &mut Vec<Tap>) {
-    let atr = if min_atr > 0.0 { atr_py(htf, 14) } else { Vec::new() };
+    let atr = atr_py(htf, 14);
     for k in 2..htf.len() {
         let (c1, c3) = (htf[k - 2], htf[k]);
         if c1.h >= c3.l || (min_atr > 0.0 && c3.l - c1.h < min_atr * atr[k]) {
@@ -109,7 +110,8 @@ fn taps(htf: &[Bar], tf: &'static str, m5: &[Bar], m5_lo: &RangeMin, max_age: i6
         let formed = c3.e;
         let (i, n) = (bisect_left_t(m5, formed), bisect_left_t(m5, formed + max_age));
         if let Some(j) = m5_lo.first_at_or_below(i, n, c3.l) {
-            out.push(Tap { t: m5[j].t, lo: c1.h, hi: c3.l, tf, formed });
+            let size_atr = if atr[k] > 0.0 { (c3.l - c1.h) / atr[k] } else { f64::NAN };
+            out.push(Tap { t: m5[j].t, lo: c1.h, hi: c3.l, tf, formed, size_atr });
         }
     }
 }
@@ -578,7 +580,7 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                     continue;
                 }
                 let tap = if p.levels == "none" {
-                    Some(Tap { t: since, lo: f64::NAN, hi: f64::NAN, tf: "", formed: 0 })
+                    Some(Tap { t: since, lo: f64::NAN, hi: f64::NAN, tf: "", formed: 0, size_atr: f64::NAN })
                 } else if reaction {
                     s.leg_tap(tr.leg_low, tr.leg_t0, tr.leg_t1, tr.tf)
                 } else {
@@ -691,6 +693,10 @@ fn evidence(c: &Cand, p: &Params) -> serde_json::Value {
                                              "rr": (c.tp - c.entry) / (c.entry - c.stop).max(1e-12), "min_rr": p.min_rr});
         ev["h1_trend"] = p.h1_trend.into();
         ev["zone_hold"] = p.zone_hold.into();
+        if c.tap.size_atr.is_finite() && ev["zone"].is_object() {
+            ev["zone"]["size_atr"] = c.tap.size_atr.into();
+            ev["zone_min_atr"] = p.zone_min_atr.into();
+        }
     }
     ev
 }
@@ -889,6 +895,7 @@ pub fn status(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Pa
             // reaction rule: the setup is ready — the leg made the first touch of a zone that still holds (and swept
             // liquidity for A+) — and only the 1–5m inversion is missing
             let mut ready = serde_json::Value::Null;
+            let mut setup = serde_json::Value::Null;
             if active && bias && p.entry_rule == "reaction" {
                 let leg_secs = (p.leg_hours * H as f64) as i64;
                 let lead: Vec<Bar>;
@@ -911,14 +918,18 @@ pub fn status(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Pa
                             s.m5_close.first_at_or_below(a, b, z.lo - 1e-9).is_some()
                         };
                         let sw = s.leg_sweep_at(&lv, lo.l, leg_t0, lo.t, p.eq_lookback_h * H);
+                        let (zlo, zhi) = if long { (z.lo, z.hi) } else { (-z.hi, -z.lo) };
+                        // every rule's state for the setup card; "ready" only once all of them hold
+                        setup = json!({
+                            "grade": if sw.is_some() { "A+" } else { "A" },
+                            "zone": {"tf": z.tf, "lo": zlo, "hi": zhi, "formed": z.formed, "tap_t": z.t,
+                                     "size_atr": z.size_atr.is_finite().then_some(z.size_atr)},
+                            "leg": {"t0": leg_t0, "p0": leg_p0 * sg, "t1": lo.t, "p1": lo.l * sg},
+                            "sweep": sw.map(|x| json!({"kind": x.kind, "side": if long { "low" } else { "high" }, "level": x.level * sg})),
+                            "held": !broke,
+                        });
                         if !broke && (sw.is_some() || p.min_grade != "A+") {
-                            let (zlo, zhi) = if long { (z.lo, z.hi) } else { (-z.hi, -z.lo) };
-                            ready = json!({
-                                "grade": if sw.is_some() { "A+" } else { "A" },
-                                "zone": {"tf": z.tf, "lo": zlo, "hi": zhi, "formed": z.formed, "tap_t": z.t},
-                                "leg": {"t0": leg_t0, "p0": leg_p0 * sg, "t1": lo.t, "p1": lo.l * sg},
-                                "sweep": sw.map(|x| json!({"kind": x.kind, "side": if long { "low" } else { "high" }, "level": x.level * sg})),
-                            });
+                            ready = setup.clone();
                         }
                     }
                 }
@@ -930,7 +941,7 @@ pub fn status(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Pa
                 }),
                 _ => serde_json::Value::Null,
             };
-            (json!({"bias": bias, "bias_t": c.t, "tap": tap, "sweep": sweep, "ready": ready}), levels)
+            (json!({"bias": bias, "bias_t": c.t, "tap": tap, "sweep": sweep, "ready": ready, "setup": setup}), levels)
         });
         out[if long { "long" } else { "short" }] = side;
         if long {
