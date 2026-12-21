@@ -231,9 +231,6 @@ class TerminalApiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(appmod, "DASH_PASSWORD", "pw"), \
                 mock.patch.object(plat, "DASH_PASSWORD", "pw"):
             store = Store(Path(d) / "t.db")
-            store.set_meta("pds_board", {"t": "2026-12-18T10:00:00+00:00", "rows": [
-                {"symbol": "EURUSD", "d1": "bearish", "h4": "bearish", "pdh": 1.1, "pdl": 1.09,
-                 "sides": {"high": {"state": "swept", "level": 1.1, "extreme": 1.102}}}]})
             app = appmod.create_app(store)
             self.assertEqual(asgi(app, "GET", "/api/v2/symbols")["status"], 401)
             page = asgi(app, "GET", "/swing", {"Accept": "text/html"})
@@ -250,9 +247,9 @@ class TerminalApiTests(unittest.TestCase):
             eu = next(s for s in syms if s["symbol"] == "EURUSD")
             self.assertEqual((eu["spec"]["lot_units"], eu["spec"]["quote"], eu["spec_source"]), (100000, "USD", "estimate"))
             a = json.loads(asgi(app, "GET", "/api/v2/analysis/EURUSD", {"cookie": cookie})["body"])
-            self.assertEqual({i["id"]: i["status"] for i in a["checklist"]}, {"trend": "pass", "liquidity": "pass"})
-            self.assertEqual((a["score"], a["bias"]), (100, "bearish"))
-            self.assertEqual(asgi(app, "GET", "/swing", {"cookie": cookie, "Accept": "text/html"})["status"], 200)
+            self.assertEqual((a["checklist"], a["score"]), ([], None))  # no Open API here: the live IFVG engine is off
+            old = asgi(app, "GET", "/swing", {"cookie": cookie, "Accept": "text/html"})
+            self.assertEqual((old["status"], old["headers"]["location"]), (307, "/app/"))  # old pages lead to the terminal
             members = asgi(app, "POST", "/api/v2/admin/users", {"cookie": cookie, "content-type": "application/json"},
                            json.dumps({"login": "friend", "password": "longenough"}).encode())
             self.assertEqual(members["status"], 200)
@@ -260,7 +257,7 @@ class TerminalApiTests(unittest.TestCase):
                       json.dumps({"symbol": "EURUSD", "tf": "h1"}).encode())
             self.assertEqual(ai["status"], 503)  # no provider configured yet
             board = json.loads(asgi(app, "GET", "/api/v2/scanner", {"cookie": cookie})["body"])["rows"]
-            self.assertEqual(next(r for r in board if r["symbol"] == "EURUSD")["score"], 100)
+            self.assertEqual(board, [])
             v = asgi(app, "POST", "/api/v2/votes/EURUSD", {"cookie": cookie, "content-type": "application/json"},
                      json.dumps({"vote": "take"}).encode())
             self.assertEqual(json.loads(v["body"]), {"take": 1, "skip": 0, "mine": "take"})

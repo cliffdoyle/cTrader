@@ -1,12 +1,18 @@
 {
   "name": "Nova Terminal",
   "short_name": "Nova",
-  "start_url": "/app/",
+  "description": "IFVG scanner, charts and trading",
+  "id": "/app/",
+  "start_url": "/app/#/charts",
   "scope": "/app/",
   "display": "standalone",
-  "background_color": "#f1f0ec",
-  "theme_color": "#f1f0ec",
-  "icons": [{ "src": "/app/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+  "orientation": "any",
+  "background_color": "#141414",
+  "theme_color": "#141414",
+  "icons": [
+    { "src": "/app/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/app/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/app/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/app/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
 }
-
-

@@ -11,6 +11,14 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-21: **Live IFVG engine replaces the old scanner.** Open API live trend bars verified on the droplet: after
+  ProtoOASubscribeLiveTrendbarReq 2135 (`period` 1, per symbol, needs the spot subscription; res 2165) every spot event
+  carries `trendbar: [{period, low, deltaOpen, deltaHigh, volume, utcTimestampInMinutes}]` — **no deltaClose** (close =
+  the event's bid); the timestamp rolls to the next minute on its first tick. `nova-bt --serve` replay of 120 days NAS100:
+  30 min before the 16 Dec 09:25 NY short it reports short bias + 4H FVG tap; at 09:24 the sweep of the equal highs
+  26126.8; at 09:25 the trade `open` with the backtest's exact entry/stop/target; +3 h `target`. 5–13 ms per market scan.
+  User's demo account #5360302 (Pepperstone) had 143 USD: NAS100 min 0.1 lot = $0.10/pt, so most IFVG stops (50–200 pts)
+  exceed the 3 % cap at minimum size — add demo funds. Old pages redirect to /app/; web push via pywebpush (VAPID).
 - 2026-12-21: **Automation (order placement) built**, user-authorised ("go ahead", demo first, phases 1+2, IFVG signals,
   max risk 3 %/trade, daily loss 6 %). Open API trading messages verified from help.ctrader.com: NewOrder 2106,
   CancelOrder 2108, AmendPositionSLTP 2110, ClosePosition 2111, Trader 2121/2122, Reconcile 2124/2125, ExecutionEvent 2126

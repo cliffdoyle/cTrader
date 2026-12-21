@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Flag } from "lucide-react";
 import { api } from "../api";
-import type { AIStatus, Analysis, CheckItem, Highlight, PriceAlert, Quote, ScanRow, SymbolInfo, TF } from "../types";
+import type { AIStatus, Analysis, CheckItem, Highlight, PriceAlert, Quote, ScanEngine, ScanRow, SymbolInfo, TF } from "../types";
 import { ChartPanel } from "../components/chart/ChartPanel";
 import { NovaChartPanel } from "../components/chart/NovaChartPanel";
 import type { Drawing, DrawingLayer } from "../components/chart/drawings";
@@ -19,6 +19,7 @@ export function Terminal({ symbols, quotes, ai, admin }: { symbols: SymbolInfo[]
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [aLoading, setALoading] = useState(false);
   const [scan, setScan] = useState<ScanRow[]>([]);
+  const [scanEngine, setScanEngine] = useState<ScanEngine | null>(null);
   const [highlight, setHighlight] = useState<Highlight | null>(null);
   const [activeCheck, setActiveCheck] = useState<string | null>(null);
   const [selection, setSelection] = useState<Drawing | null>(null);
@@ -79,13 +80,16 @@ export function Terminal({ symbols, quotes, ai, admin }: { symbols: SymbolInfo[]
     setActiveCheck(null);
     setAnalysis(null);
     loadAnalysis();
-    const t = window.setInterval(loadAnalysis, 60_000);
+    const t = window.setInterval(loadAnalysis, 20_000); // the engine re-scans every closed minute
     return () => window.clearInterval(t);
   }, [loadAnalysis]);
   useEffect(() => {
-    const load = () => api.get<{ rows: ScanRow[] }>("/scanner").then((r) => setScan(r.rows)).catch(() => {});
+    const load = () => api.get<{ rows: ScanRow[]; engine: ScanEngine | null }>("/scanner").then((r) => {
+      setScan(r.rows);
+      setScanEngine(r.engine);
+    }).catch(() => {});
     load();
-    const t = window.setInterval(load, 60_000);
+    const t = window.setInterval(load, 20_000);
     return () => window.clearInterval(t);
   }, []);
 
@@ -134,7 +138,7 @@ export function Terminal({ symbols, quotes, ai, admin }: { symbols: SymbolInfo[]
         : <ChartPanel {...panelProps} layerRef={layerRef} />}
       <aside className="term-side">
         <SetupCard data={analysis} loading={aLoading} active={activeCheck} onPick={pickCheck} onRefresh={loadAnalysis} />
-        <ScannerCard rows={scan} flags={flags} current={sym.symbol} onPick={setSymbol} live={liveCount} />
+        <ScannerCard rows={scan} flags={flags} current={sym.symbol} onPick={setSymbol} live={liveCount} engine={scanEngine} />
         <SizeCard sym={sym} quotes={quotes} position={selection} />
       </aside>
     </div>

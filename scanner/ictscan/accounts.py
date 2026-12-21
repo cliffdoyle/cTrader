@@ -74,6 +74,9 @@ class Accounts:
         self.lock = threading.Lock()
         with closing(self._conn()) as c, c:
             c.executescript(SCHEMA)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(alert_seen)")}
+            if "ifvg_id" not in cols:
+                c.execute("ALTER TABLE alert_seen ADD COLUMN ifvg_id INTEGER DEFAULT 0")
 
     def _conn(self):
         c = sqlite3.connect(self.path, timeout=30)
@@ -264,16 +267,19 @@ class Accounts:
         return [u for u in self.list() if u["role"] == "admin" and u["status"] == "active"]
 
     def seen(self, uid):
+        """Last seen ids of the feed's two channels: "scan" = IFVG events (column ifvg_id since 2026-12-21; the old
+        scanner's notification ids in scan_id no longer apply), "price" = price alerts."""
         with closing(self._conn()) as c:
-            r = c.execute("SELECT scan_id, price_id FROM alert_seen WHERE user_id=?", (uid,)).fetchone()
-        return {"scan_id": r["scan_id"], "price_id": r["price_id"]} if r else {"scan_id": 0, "price_id": 0}
+            r = c.execute("SELECT ifvg_id, price_id FROM alert_seen WHERE user_id=?", (uid,)).fetchone()
+        return {"scan_id": r["ifvg_id"] or 0, "price_id": r["price_id"]} if r else {"scan_id": 0, "price_id": 0}
 
     def mark_seen(self, uid, scan_id=None, price_id=None):
         cur = self.seen(uid)
         s = max(cur["scan_id"], int(scan_id or 0))
         p = max(cur["price_id"], int(price_id or 0))
         with closing(self._conn()) as c, c:
-            c.execute("INSERT OR REPLACE INTO alert_seen VALUES (?,?,?)", (uid, s, p))
+            c.execute("INSERT INTO alert_seen (user_id, price_id, ifvg_id) VALUES (?,?,?) "
+                      "ON CONFLICT(user_id) DO UPDATE SET price_id=excluded.price_id, ifvg_id=excluded.ifvg_id", (uid, p, s))
         return {"scan_id": s, "price_id": p}
 
     # --- backtests ---

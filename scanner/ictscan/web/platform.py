@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import secrets
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, HTTPException, Request, Response
@@ -22,7 +24,8 @@ from ..chartdata import TF_SEC
 from ..shots import SIZES as SHOT_SIZES, Shots
 from ..lab import Lab
 from ..config import ALERT_SETUPS, DASH_PASSWORD, DASH_USER, M4H_SYMBOLS, SYMBOLS
-from ..signals import SignalRunner
+from ..ifvg_live import LiveIFVG
+from ..push import DEFAULT_KINDS as DEFAULT_PUSH, KINDS as PUSH_KINDS, Push
 from ..trading import TradeDesk
 from .trading_api import add_trading_routes
 
@@ -188,18 +191,10 @@ def create_router(store, scanner, accounts: Accounts, charts):
                           "close": b["c"], "volume": b.get("v") or 0} for b in rows]}
 
     def day_info():
-        """Per market: today's D1 open and the last stored close (refreshed at most once a minute)."""
-        at, data = cache["day"]
-        if time.time() - at < 60:
-            return data
-        with lock:
-            data = {}
-            for sym in M4H_SYMBOLS:
-                d1 = store.load_bars(sym, "d1", 1)
-                m5 = store.load_bars(sym, "m5", 1)
-                data[sym] = {"open": d1[-1]["o"] if d1 else None, "last": m5[-1]["c"] if m5 else (d1[-1]["c"] if d1 else None)}
-            cache["day"] = (time.time(), data)
-        return data
+        """Per market: today's daily open and the last closed 1m close, from the live IFVG engine's candles."""
+        if live is None:
+            return {}
+        return {sym: {"open": live.day_open.get(sym), "last": live.last_close.get(sym)} for sym in M4H_SYMBOLS}
 
     @r.get("/quotes")
     def quotes(request: Request):
@@ -264,79 +259,10 @@ def create_router(store, scanner, accounts: Accounts, charts):
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
-    # --- analysis checklist ---
-    def boards():
-        return {k: {x.get("symbol"): x for x in (store.get_meta(k) or {}).get("rows", [])} for k in ("pds_board", "ob_board", "pb_board")}
-
-    def live_setups(sym=None):
-        return [s for s in store.setups(symbol=sym, active_only=True, limit=500) if s.get("setup") in ALERT_SETUPS]
-
-    def analysis_for(sym, b=None, setups=None):
-        b = b or boards()
-        pds, obr, pbr = b["pds_board"].get(sym), b["ob_board"].get(sym), b["pb_board"].get(sym)
-        items = []
-
-        def add(id_, label, status, detail, hl=None, tf=None):
-            items.append({"id": id_, "label": label, "status": status, "detail": detail, "highlight": hl, "tf": tf})
-
-        bias = None
-        if pds:
-            d1, h4 = pds.get("d1"), pds.get("h4")
-            aligned = d1 in ("bullish", "bearish") and d1 == h4
-            bias = d1 if aligned else None
-            add("trend", "Higher-timeframe trend", "pass" if aligned else "fail",
-                f"Daily {d1 or '—'}, 4H {h4 or '—'}" + (" — aligned" if aligned else " — not aligned"), tf="h4")
-            sides = pds.get("sides") or {}
-            swept = [s for s, v in sides.items() if v.get("state") == "swept"]
-            if swept:
-                s = swept[0]
-                v = sides[s]
-                add("liquidity", "Liquidity sweep", "pass",
-                    f"Previous-day {'high' if s == 'high' else 'low'} {v['level']} swept to {v['extreme']} and closed back inside",
-                    {"type": "level", "price": v["level"], "label": f"PD{'H' if s == 'high' else 'L'} swept"}, "h1")
-            else:
-                taken = [s for s, v in sides.items() if v.get("state") in ("taken", "accepted")]
-                add("liquidity", "Liquidity sweep", "fail" if not taken else "info",
-                    "No previous-day high/low swept today" if not taken else
-                    f"Previous-day {taken[0]} traded through but not closed back inside",
-                    {"type": "range", "low": pds.get("pdl"), "high": pds.get("pdh"), "label": "Previous day"}, "h1")
-        if obr:
-            inside = [o for tf_, v in (obr.get("tfs") or {}).items() for o in v.get("obs", []) if o.get("in_zone")]
-            if inside:
-                o = inside[0]
-                add("ob", "Price at an order block", "pass", f"{o.get('dir')} order block {o['zone'][0]} – {o['zone'][1]}",
-                    {"type": "zone", "low": o["zone"][0], "high": o["zone"][1], "dir": o.get("dir"), "label": "Order block"})
-            else:
-                add("ob", "Price at an order block", "fail", "Price is not inside a fresh 1H/4H order block")
-        if pbr:
-            zones = pbr.get("zones") or []
-            inz = [z for z in zones if z.get("in_zone") or z.get("state") in ("retest", "triggered")]
-            if inz:
-                z = inz[0]
-                add("fvg", "Imbalance (FVG) at entry", "pass", f"{z['tf'].upper()} {z['dir']} FVG {z['zone'][0]} – {z['zone'][1]} ({z['state']})",
-                    {"type": "zone", "low": z["zone"][0], "high": z["zone"][1], "dir": z["dir"], "label": f"{z['tf'].upper()} FVG"}, z["tf"])
-                trig = next((z for z in zones if z.get("state") == "triggered"), None)
-                add("trigger", "Lower-timeframe confirmation", "pass" if trig else "fail",
-                    f"5m inversion confirmed: entry {trig['entry']}, stop {trig['stop']}" if trig else "Waiting for a 5m inversion",
-                    {"type": "level", "price": trig["entry"], "label": "Trigger"} if trig else None, "m5")
-            else:
-                near = sorted((z for z in zones if z.get("dist_atr") is not None), key=lambda z: abs(z["dist_atr"]))
-                add("fvg", "Imbalance (FVG) at entry", "fail",
-                    f"Nearest {near[0]['tf'].upper()} {near[0]['dir']} FVG {near[0]['zone'][0]} – {near[0]['zone'][1]}" if near else "No open 4H/1H FVG",
-                    {"type": "zone", "low": near[0]["zone"][0], "high": near[0]["zone"][1], "dir": near[0]["dir"],
-                     "label": "Nearest FVG"} if near else None)
-        active = live_setups(sym) if setups is None else setups
-        for s in active[:3]:
-            levels = f" · entry {s['entry']} stop {s['stop']}" if s.get("entry") and s.get("stop") else ""
-            add(f"setup-{s['id']}", f"Scanner setup: {s.get('name') or s.get('setup')}", "info",
-                f"{s.get('dir')} · {s.get('stage')}{levels}",
-                {"type": "position", "entry": s.get("entry"), "stop": s.get("stop"), "target": s.get("tp1"), "dir": s.get("dir")}
-                if s.get("entry") and s.get("stop") else None)
-        scored = [i for i in items if i["status"] in ("pass", "fail")]
-        score = round(100 * sum(i["status"] == "pass" for i in scored) / len(scored)) if scored else None
-        board_t = (store.get_meta("pds_board") or {}).get("t")
-        return {"symbol": sym, "bias": bias, "score": score, "checklist": items, "as_of": board_t,
-                "note": "Generic market-structure checklist from the scanner engines; strategy-specific checklists come with the portfolio strategies."}
+    # --- IFVG playbook (the live Rust engine): the setup card, the scanner card ---
+    def analysis_for(sym):
+        return live.analysis(sym) if live is not None else {"symbol": sym, "bias": None, "score": None, "checklist": [], "as_of": None,
+                                                              "note": "The live IFVG engine needs the cTrader Open API."}
 
     @r.get("/analysis/{sym}")
     def analysis(sym: str, request: Request):
@@ -347,18 +273,14 @@ def create_router(store, scanner, accounts: Accounts, charts):
 
     @r.get("/scanner")
     def scanner_board(request: Request):
-        """Score, bias and live setups for every market (the terminal's scanner card)."""
+        """Every market's IFVG stage (the terminal's scanner card), furthest along first."""
         need(request)
-        b = boards()
-        by_sym = {}
-        for s in live_setups():
-            by_sym.setdefault(s["symbol"], []).append(s)
-        rows = []
-        for sym in M4H_SYMBOLS:
-            a = analysis_for(sym, b, by_sym.get(sym, []))
-            rows.append({"symbol": sym, "score": a["score"], "bias": a["bias"], "setups": len(by_sym.get(sym, [])),
-                         "passed": sum(c["status"] == "pass" for c in a["checklist"])})
-        return {"rows": rows, "as_of": (store.get_meta("pds_board") or {}).get("t")}
+        return {"rows": live.board() if live is not None else [], "engine": live.info if live is not None else None}
+
+    @r.get("/ifvg/events")
+    def ifvg_events(request: Request, symbol: str = "", limit: int = 50):
+        need(request)
+        return {"events": live.events(0, max(1, min(limit, 200)), symbol or None) if live is not None else []}
 
     # --- community vote (one per member per market per New York day) ---
     def vote_key(sym):
@@ -469,9 +391,8 @@ def create_router(store, scanner, accounts: Accounts, charts):
         u = need(request)
         limit = max(1, min(limit, 200))
         seen = accounts.seen(u["id"])
-        scan = [{"id": n["id"], "symbol": n["symbol"], "title": n["title"], "body": n["body"], "t": n["t"], "stage": n["stage"],
-                 "setup_id": n["setup_id"], "popup": not n["read"] and n["level"] != "info"}
-                for n in store.notifications(0, limit, kinds=ALERT_SETUPS)]
+        scan = [{"id": e["id"], "symbol": e["symbol"], "title": e["title"], "body": e["body"], "t": e["t"], "stage": e["stage"],
+                 "setup_id": "", "popup": True} for e in (live.events(0, limit) if live is not None else [])]
         price = accounts.alert_events(u["id"], 0, limit)
         unread = sum(1 for n in scan if n["id"] > seen["scan_id"] and n["popup"]) + sum(1 for e in price if e["id"] > seen["price_id"])
         return {"scanner": scan, "price": price, "seen": seen, "unread": unread}
@@ -547,17 +468,59 @@ def create_router(store, scanner, accounts: Accounts, charts):
         accounts.delete_backtest(bid)
         return {"ok": True}
 
-    # --- trading (admin): one connected cTrader account behind risk guards + IFVG signals awaiting approval ---
+    # --- phone notifications (web push) ---
+    push = Push(accounts.path, Path(accounts.path).parent / "vapid.pem", os.environ.get("ICTSCAN_PUSH_CONTACT", "mailto:admin@example.com"),
+                allowed=lambda uid: bool((u := accounts.get(uid)) and Accounts.usable(u)))
+    watcher.on_fire = lambda uid, sym, title, body: push.send("price", title, body, users={uid}, tag=f"price-{sym}")
+
+    @r.get("/push/key")
+    def push_key(request: Request):
+        need(request)
+        return {"key": push.public_key(), "kinds": list(PUSH_KINDS), "default": DEFAULT_PUSH}
+
+    @r.post("/push/subscribe")
+    def push_subscribe(request: Request, body: dict = Body(...)):
+        u = need(request)
+        if not push.ready:
+            raise HTTPException(503, "push is not available on this server")
+        kinds = [k for k in body.get("kinds") or DEFAULT_PUSH if k != "trade" or u["role"] == "admin"]
+        try:
+            return {"kinds": push.subscribe(u["id"], body.get("subscription"), kinds)}
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @r.post("/push/device")
+    def push_device(request: Request, body: dict = Body(...)):
+        return {"kinds": push.device(need(request)["id"], str(body.get("endpoint", "")))}
+
+    @r.post("/push/unsubscribe")
+    def push_unsubscribe(request: Request, body: dict = Body(...)):
+        push.unsubscribe(need(request)["id"], str(body.get("endpoint", "")))
+        return {"ok": True}
+
+    @r.post("/push/test")
+    def push_test(request: Request):
+        u = need(request)
+        push.send_user(u["id"], "Nova Terminal", "Notifications work on this device.")
+        return {"ok": True}
+
+    # --- trading (admin): one connected cTrader account behind risk guards + IFVG signals ---
     def notify(title, symbol=None):
-        for a in accounts.admins():
+        admins = accounts.admins()
+        for a in admins:
             accounts.notify(a["id"], symbol, "Trading", title)
+        push.send("trade", "Trading", title, users={a["id"] for a in admins}, tag="trade")
 
     desk = TradeDesk(accounts.path, notify)
     desk.start_watch()
-    runner = SignalRunner(desk, charts) if client is not None and hasattr(client, "trendbars") else None
-    if runner is not None:
-        runner.start()
-    add_trading_routes(r, need, desk, runner, session_user=lambda req: accounts.user_for(req.cookies.get(COOKIE)),
+    # the IFVG playbook on every market, live (Rust engine): alerts + signals for the desk
+    live = (LiveIFVG(accounts.path, charts, client, desk, on_event=lambda ev: push.send(ev["stage"], ev["title"], ev["body"],
+                                                                                         tag=f"ifvg-{ev['symbol']}"))
+            if client is not None and hasattr(client, "watch_m1") else None)
+    if live is not None:
+        live.start()
+    r.live = live
+    add_trading_routes(r, need, desk, live, session_user=lambda req: accounts.user_for(req.cookies.get(COOKIE)),
                        password_set=bool(DASH_PASSWORD))
     r.desk = desk
 

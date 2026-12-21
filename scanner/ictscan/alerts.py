@@ -60,6 +60,7 @@ class AlertWatcher:
         self.loaded = 0.0
         self.dirty = threading.Event()
         self.stop = threading.Event()
+        self.on_fire = None  # (user_id, symbol, title, body) → phone push
 
     def start(self):
         if self.client is None or not hasattr(self.client, "live"):
@@ -101,6 +102,11 @@ class AlertWatcher:
             body = (a["note"] or "Price alert") + f" — price {bid:.{dg}f}"
             if self.accounts.trigger_alert(a, bid, title, body):
                 fired_any = True
+                if self.on_fire:
+                    try:
+                        self.on_fire(a["user_id"], a["symbol"], title, body)
+                    except Exception:  # noqa: BLE001 — a push failure must not stop the watcher
+                        log.exception("alert push failed")
                 if a["email"]:
                     user = self.accounts.get(a["user_id"])
                     threading.Thread(target=send_email, args=(user and user["login"], f"Alert: {title}", body), daemon=True).start()

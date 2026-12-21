@@ -326,6 +326,27 @@ class ReaderTests(unittest.TestCase):
         c._on_spot({"symbolId": 7, "bid": 10200000, "timestamp": 1792692002000})
         self.assertEqual(seen, [100.0, 101.0])
 
+    def test_live_1m_candles_close_on_the_next_minute_or_after_a_quiet_minute(self):
+        c = OpenAPIClient(creds=mock.Mock())
+        c.names = {7: "NAS100", 8: "US30"}
+        got = []
+        c.watch_m1(["NAS100", "US30"], lambda s, b: got.append((s, b)))
+        m0 = 29_868_200  # minutes since 1970
+        tb = lambda m, low, dh, do=0: [{"period": 1, "utcTimestampInMinutes": m, "low": low, "deltaHigh": dh, "deltaOpen": do, "volume": 5}]
+        c._on_spot({"symbolId": 7, "bid": 2_000_000_000, "trendbar": tb(m0, 1_999_000_000, 2_000_000, 1_000_000)})
+        c._on_spot({"symbolId": 7, "bid": 2_000_500_000, "trendbar": tb(m0, 1_999_000_000, 2_000_000, 1_000_000)})
+        self.assertEqual(got, [])
+        c._on_spot({"symbolId": 7, "bid": 2_001_000_000, "trendbar": tb(m0 + 1, 2_000_800_000, 300_000)})  # the minute rolled
+        self.assertEqual(got, [("NAS100", {"t": m0 * 60, "o": 20000.0, "h": 20010.0, "l": 19990.0, "c": 20005.0, "v": 5})])
+        c._on_spot({"symbolId": 8, "bid": 4_000_000_000, "trendbar": tb(m0 + 1, 4_000_000_000, 0)})
+        c.flush_m1(now=(m0 + 2) * 60 + 1)  # still inside the grace period: nothing yet
+        self.assertEqual(len(got), 1)
+        c.flush_m1(now=(m0 + 2) * 60 + 5)  # both markets' quiet minute closes once
+        c.flush_m1(now=(m0 + 2) * 60 + 9)
+        self.assertEqual(sorted((s, b["t"]) for s, b in got[1:]), [("NAS100", (m0 + 1) * 60), ("US30", (m0 + 1) * 60)])
+        c._on_spot({"symbolId": 8, "bid": 4_000_100_000, "trendbar": tb(m0 + 2, 4_000_000_000, 100_000)})  # already handed over
+        self.assertEqual(len(got), 3)
+
     def test_lost_connection_fails_waiting_requests_fast(self):
         c = self.client(lambda m: None)
         c.ws.inbox.put(ConnectionError("reset"))

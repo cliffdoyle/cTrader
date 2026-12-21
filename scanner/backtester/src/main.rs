@@ -13,6 +13,7 @@ mod fib75;
 mod ifvg;
 mod m4h;
 mod pbtheory;
+mod serve;
 mod stats;
 mod types;
 
@@ -146,6 +147,9 @@ fn fail(msg: &str) -> ! {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--serve") {
+        return serve::run();
+    }
     // Parsed straight from stdin (no copy of the multi-MB request text); timed from the end of the input because the
     // platform streams candles while it is still loading them.
     let mut req: Request = serde_json::from_reader(std::io::BufReader::with_capacity(1 << 20, std::io::stdin().lock()))

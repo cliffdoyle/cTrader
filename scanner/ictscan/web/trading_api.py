@@ -41,7 +41,7 @@ def add_trading_routes(r, need, desk, runner=None, session_user=None, password_s
     def trade_state(request: Request):
         admin(request)
         out = {"settings": desk.settings(), "allow_live": ALLOW_LIVE, "app_ready": desk.client.creds.app_ready,
-               "signals": desk.signals(), "log": desk.entries(40), "runner": runner.last if runner else None}
+               "signals": desk.signals(), "log": desk.entries(40), "engine": runner.info if runner else None}
         try:
             out.update(desk.state())
         except (TradeError, MCPError) as e:

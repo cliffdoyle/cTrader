@@ -166,57 +166,12 @@ def create_app(store, scanner=None):
         until = datetime.fromtimestamp(creds.expires_at, timezone.utc).strftime("%d %b %Y")
         return _page("Connected to cTrader", f"<p>Read-only access granted. The token is valid until {until} and renews automatically.</p>{note}")
 
-    def page(name):
-        # Versioned asset URLs: a browser holding an old common.js/style.css would otherwise break a newer page.
-        ver = int(max(p.stat().st_mtime for p in STATIC.iterdir() if p.suffix in (".js", ".css")))
-        text = (STATIC / name).read_text(encoding="utf-8")
-        for asset in ("common.js", "chart.js", "style.css"):
-            text = text.replace(f"/static/{asset}\"", f"/static/{asset}?v={ver}\"")
-        return HTMLResponse(text, headers={"Cache-Control": "no-store"})
+    async def to_terminal(request: Request):
+        return RedirectResponse("/app/")
 
-    @app.get("/")
-    def index():
-        return page("index.html")
-
-    @app.get("/symbol/{sym}")
-    def symbol_page(sym: str):
-        return page("symbol.html")
-
-    @app.get("/setup/{sid}")
-    def setup_page(sid: str):
-        return page("setup.html")
-
-    @app.get("/notifications")
-    def notifications_page():
-        return page("notifications.html")
-
-    @app.get("/cycles")
-    def cycles_page():
-        return page("cycles.html")
-
-    @app.get("/weekly")
-    def weekly_page():
-        return page("weekly.html")
-
-    @app.get("/swing")
-    def swing_page():
-        return page("swing.html")
-
-    @app.get("/m4h")
-    def m4h_page():
-        return RedirectResponse("/sweeps")  # the 4H scan page was replaced by the sweep scanner (2026-11-29)
-
-    @app.get("/sweeps")
-    def sweeps_page():
-        return page("sweeps.html")
-
-    @app.get("/obs")
-    def obs_page():
-        return page("obs.html")
-
-    @app.get("/pb")
-    def pb_page():
-        return page("pb.html")
+    # the old scanner dashboard pages are retired (2026-12-21): the terminal (/app/) is the application
+    for path in ("/", "/symbol/{sym}", "/setup/{sid}", "/notifications", "/cycles", "/weekly", "/swing", "/m4h", "/sweeps", "/obs", "/pb"):
+        app.add_api_route(path, to_terminal, methods=["GET"], include_in_schema=False)
 
     @app.get("/api/pb")
     def pb_api():

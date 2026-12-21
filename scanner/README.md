@@ -1,9 +1,12 @@
-# ICT Scanner
+# ICT Scanner → Nova Terminal
 
-A read-only market scanner for the top-down market-structure strategy in
+Since 2026-12-21 the application is the **Nova Terminal** at `/app/` (charts, the live IFVG engine on every market,
+alerts with phone push, backtests, automation on a connected cTrader account). The sections from "Symbols and grades"
+on describe the retired multi-strategy scanner (kept in the code, off unless `ICTSCAN_LEGACY_SCAN=1`).
+
+Originally: a read-only market scanner for the top-down market-structure strategy in
 [strategy-spec.md](../.github/skills/ctrader-mcp/references/strategy-spec.md). It reads candles from the cTrader
 desktop app's local MCP server, detects setups S1–S4, and shows the analysis, setups, and notifications on a local dashboard.
-It never places orders.
 
 ## Run
 - Dashboard: <http://127.0.0.1:8765>
@@ -113,7 +116,7 @@ the app into `ictscan/web/terminal/`, which FastAPI serves at `/app/` (commit th
   and converts the quote currency to USD with live quotes. Portfolio, Journal and News pages are placeholders for the next
   phase.
 
-## Automation — trading on one connected account (`trading.py`, `signals.py`, 2026-12-21)
+## Automation — trading on one connected account (`trading.py`, `ifvg_live.py`, 2026-12-21)
 The market-data connection stays view-only. Trading is a **separate** Open API connection, token (scope `trading`,
 `DATA_DIR/openapi-trade-tokens.json`) and account, admin only, off until switched on:
 - **Connect:** Automation page → "Connect cTrader account" (OAuth with a one-time `state` nonce `trade.…`, same
@@ -127,14 +130,39 @@ The market-data connection stays view-only. Trading is a **separate** Open API c
 - **Order ticket (Nova):** select a long/short drawing → ▶ Trade → market now (relative SL/TP from the price the size was
   measured on, on the symbol's price grid) or at the drawn entry (limit or stop picked from the side of the market, absolute
   SL/TP, GTC); size from the risk % (`/trade/preview`), Confirm sends `/trade/order`.
-- **Semi-auto signals (IFVG NAS100):** once a minute in the IFVG windows `SignalRunner` sends the last 2–90 days of closed
-  candles to `nova-bt` with `params.live = true` (an `open` trade = entry on the newest closed candle; with `live` off the
-  engine's output is byte-identical) using the best tested parameters (job 6c3a0131f8c3). A fresh open trade becomes a
-  pending signal for 10 min (admin feed notification); Approve = market order with its stop/target at the default risk,
-  refused if price already ran > 0.5R or past the stop/target. Nothing is ever placed without that click.
+- **Signals (IFVG on every market, below):** a fresh entry from the live engine becomes a signal. Mode (Automation page):
+  **Auto** = placed at once at the default risk (all guards apply; one at a time on its own thread), **Ask me** = pending for
+  10 min until Approve, **Off** = alert only. Approve/Auto send a market order with the signal's stop/target, refused if
+  price already ran > 0.5R or past the stop/target.
 - API (`web/trading_api.py`, admin): `GET /api/v2/trade/state`, `POST /trade/connect | settings | preview | order | kill`,
   `GET /trade/accounts`, `POST /trade/positions/{id}/close | amend`, `/trade/orders/{id}/cancel`,
   `/trade/signals/{id}/approve | reject`.
+
+## Live IFVG engine — the only scanner (`ifvg_live.py`, `backtester/src/serve.rs`, 2026-12-21)
+The old multi-strategy scan loop (MMXM / sweeps / PB / OB / S1–S4 over the store) no longer runs (`ICTSCAN_LEGACY_SCAN=1`
+brings it back) and the old dashboard pages (`/`, `/sweeps`, `/pb`, `/obs`, `/swing`, `/cycles`, …) redirect to the
+terminal at `/app/`. The scanner process still owns the cTrader connection (live quotes, candles).
+- **Engine:** `nova-bt --serve`, the backtest engine as a daemon (JSON lines): every market's d1/h4/h1/m5/m1 candles in
+  memory; live minutes are folded into 5m/1H (UTC) and 4H/daily (the broker's server-time alignment, read from its newest
+  candle). `scan` = the playbook's trades on closed candles (`ifvg::run`, live: a running trade is `open`) + `ifvg::status`
+  (current/next window, marked levels, per side: daily bias, latest 1H/4H/D FVG tap since 17:00 NY, the window's sweep) —
+  the same rules as the backtest. 5–13 ms per market.
+- **Feed:** all 46 markets subscribe to the broker's live 1m trend bars (Open API 2135, read-only); a minute is closed when
+  the next one starts (close = that tick's bid; live bars carry no close) or 3 s after it ends without a tick. Every closed
+  minute → `m1` op → one scan of the markets that changed. History at start (d1 160 d, h4 90 d, h1 48 d, m5 20 d, m1 3 d),
+  one market's h4/d1/h1/m5 re-read every ~78 s (each market hourly), the last 6 h re-read after a reconnect.
+- **Events** (`ifvg_events`, unique key; a market's first scan after a restart records silently except entries):
+  `bias` window open with yesterday's daily bias · `tap` HTF FVG in the bias direction tapped · `sweep` marked level swept
+  in the window · `entry` inversion trigger (→ signal) · `exit` the engine's trade hit target/stop. They are the alert
+  feed's "IFVG" items (toasts) and phone pushes. The terminal's setup card = the four steps for the open market, the
+  scanner card = every market's furthest stage (`/api/v2/analysis/{sym}`, `/api/v2/scanner`, `/api/v2/ifvg/events`).
+
+## Phone app and notifications (2026-12-21)
+Mobile-first terminal: under 900 px a bottom tab bar (Charts · Auto · Alerts · Tests · More), stacked cards, chart menus
+and dialogs as bottom sheets. Installable PWA (`public/manifest.webmanifest`, PNG icons, `public/sw.js`, no offline cache).
+Web push (`push.py`, `pywebpush`, VAPID key `DATA_DIR/vapid.pem`, contact `ICTSCAN_PUSH_CONTACT`): Alerts page → Phone
+notifications → choose kinds (IFVG entry / exit / sweep / tap / bias, my trades — admin, my price alerts) → Turn on; one
+subscription per device (`push_subs`), gone ones (404/410) are dropped. iPhone: Share → Add to Home Screen first (iOS 16.4+).
 
 ## Nova chart (`chart/`, Rust, 2026-12-20 — phases 0, 1, 2, 3 (ICT overlays), 4-lite, 5)
 One renderer for the browser chart and the server-side backtest screenshots (plan: session plan.md). Crate

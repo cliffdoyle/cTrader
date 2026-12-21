@@ -55,8 +55,9 @@ ERROR_RES, COMMON_ERROR = 2142, 50
 TOKEN_INVALIDATED, CLIENT_DISCONNECT = 2147, 2148
 ACCOUNTS, ACCOUNTS_RES = 2149, 2150
 SUB_SPOTS, SUB_SPOTS_RES, SPOT_EVENT = 2127, 2128, 2131
+SUB_TRENDBAR, SUB_TRENDBAR_RES = 2135, 2165  # live trend bars: the forming candle rides on every spot event
 HEARTBEAT = 51
-ALLOWED_REQUESTS = {APP_AUTH, ACC_AUTH, ASSETS_REQ, SYMBOLS_REQ, SYMBOL_BY_ID, TRENDBARS, ACCOUNTS, SUB_SPOTS, HEARTBEAT}
+ALLOWED_REQUESTS = {APP_AUTH, ACC_AUTH, ASSETS_REQ, SYMBOLS_REQ, SYMBOL_BY_ID, TRENDBARS, ACCOUNTS, SUB_SPOTS, SUB_TRENDBAR, HEARTBEAT}
 HIST_SPACING = 0.25  # historical-data requests are rate limited (5/s); stay under it
 TOKEN_ERRORS = ("TOKEN", "OA_AUTH", "ACCOUNT_NOT_AUTHORIZED")
 
@@ -200,6 +201,12 @@ class OpenAPIClient:
         self.quote_lock = threading.Lock()
         self.spot_symbols = set()
         self.subscribed = set()
+        self.tb_symbols = set()   # markets whose live 1m candles are streamed (IFVG engine)
+        self.tb_subscribed = set()
+        self.live_tb = {}         # symbol → the broker's forming 1m candle
+        self.tb_emitted = {}      # symbol → open time of the last 1m candle handed to the listeners
+        self.bar_listeners = []
+        self.connects = 0         # successful connections so far (a change = candles may have been missed)
 
     # --- transport ---
     def _open(self, live):
@@ -218,6 +225,7 @@ class OpenAPIClient:
         self.hb_stop.set()
         ws, self.ws = self.ws, None
         self.subscribed = set()
+        self.tb_subscribed = set()
         if ws is not None:
             try:
                 ws.close()
@@ -281,7 +289,7 @@ class OpenAPIClient:
         name = self.names.get(int(p.get("symbolId", 0)))
         if not name:
             return
-        self._apply_spot(name, p)
+        closed = self._apply_spot(name, p)
         with self.watch_lock:
             cbs = tuple(self.watchers.get(name, ()))
         for cb in cbs:
@@ -289,11 +297,15 @@ class OpenAPIClient:
                 cb()
             except Exception:  # noqa: BLE001 — a closed stream must never break the reader thread
                 pass
+        if closed:
+            self._emit_bars(name, closed)
 
     def _apply_spot(self, name, p):
+        """Updates the quote and the forming bars; returns the broker's 1m candles this event closed."""
         digits = digits_of(name)
         ts = p.get("timestamp")
         now = datetime.fromtimestamp(int(ts) / 1000, timezone.utc) if ts else datetime.now(timezone.utc)
+        closed = []
         with self.quote_lock:
             q = self.quotes.setdefault(name, {"bid": None, "ask": None, "t": None})
             if p.get("bid") is not None:
@@ -302,7 +314,7 @@ class OpenAPIClient:
                 q["ask"] = _price(p["ask"], digits)
             q["t"] = now.isoformat()
             if q["bid"] is None:
-                return
+                return closed
             for bars, secs in ((self.live_bars, 300), (self.live_m1, 60)):
                 start = int(now.timestamp()) // secs * secs
                 bar = bars.get(name)
@@ -310,6 +322,59 @@ class OpenAPIClient:
                     bars[name] = {"time": start, "open": q["bid"], "high": q["bid"], "low": q["bid"], "close": q["bid"]}
                 else:
                     bar["high"], bar["low"], bar["close"] = max(bar["high"], q["bid"]), min(bar["low"], q["bid"]), q["bid"]
+            for tb in p.get("trendbar") or []:
+                if int(tb.get("period") or 0) != 1:
+                    continue
+                # the broker's live 1m candle (no close field: the close is this event's bid)
+                t, low = int(tb["utcTimestampInMinutes"]) * 60, int(tb.get("low") or 0)
+                cur = {"t": t, "o": _price(low + int(tb.get("deltaOpen") or 0), digits), "h": _price(low + int(tb.get("deltaHigh") or 0), digits),
+                       "l": _price(low, digits), "c": q["bid"], "v": int(tb.get("volume") or 0)}
+                prev = self.live_tb.get(name)
+                if prev and prev["t"] < t and prev["t"] > self.tb_emitted.get(name, 0):
+                    self.tb_emitted[name] = prev["t"]
+                    closed.append(prev)
+                if not prev or prev["t"] <= t:
+                    self.live_tb[name] = cur
+        return closed
+
+    # --- live 1m candles for the IFVG engine ---
+    def watch_m1(self, symbols, listener):
+        """Streams the broker's 1m candles of `symbols`: `listener(symbol, bar)` runs (reader thread — queue it) once
+        per closed minute, bar = {t, o, h, l, c, v}. Subscribed now and again after every reconnect."""
+        self.bar_listeners.append(listener)
+        self.tb_symbols |= set(symbols)
+
+    def flush_m1(self, now=None, grace=3):
+        """Closes the minutes that ended without a later tick (quiet markets); call about once a second."""
+        now = now or time.time()
+        out = []
+        with self.quote_lock:
+            for name, b in self.live_tb.items():
+                if b["t"] + 60 + grace <= now and b["t"] > self.tb_emitted.get(name, 0):
+                    self.tb_emitted[name] = b["t"]
+                    out.append((name, dict(b)))
+        for name, b in out:
+            self._emit_bars(name, [b])
+
+    def _emit_bars(self, name, bars):
+        for fn in tuple(self.bar_listeners):
+            for b in bars:
+                try:
+                    fn(name, b)
+                except Exception:  # noqa: BLE001
+                    log.exception("1m candle listener failed")
+
+    def _subscribe_m1(self):
+        todo = [s for s in self.tb_symbols if s in self.subscribed and s not in self.tb_subscribed]
+        for s in todo:
+            try:
+                self._rpc(SUB_TRENDBAR, {"ctidTraderAccountId": self.account_id, "symbolId": self.symbols[s], "period": 1}, SUB_TRENDBAR_RES)
+            except OpenAPIError as e:
+                if "ALREADY" not in e.code:
+                    raise
+            self.tb_subscribed.add(s)
+        if todo:
+            log.info("Live 1m candles subscribed: %d markets", len(todo))
 
     def watch(self, symbol, callback):
         """Calls `callback()` (from the reader thread — keep it tiny) after every spot event of `symbol`; returns the
@@ -431,10 +496,12 @@ class OpenAPIClient:
         self.info = {"account": acc.get("traderLogin"), "live": bool(acc.get("isLive")), "broker": acc.get("brokerTitleShort"),
                      "scope": res.get("permissionScope"), "symbols": len(self.symbols)}
         log.info("Open API connected: %s", self.info)
+        self.connects += 1
         self.hb_stop = threading.Event()
         threading.Thread(target=self._heartbeat, args=(self.hb_stop,), name="openapi-heartbeat", daemon=True).start()
         if self.spot_symbols:
             self._subscribe(self.spot_symbols)
+            self._subscribe_m1()
 
     # --- live quotes ---
     def _subscribe(self, symbols):
@@ -466,6 +533,7 @@ class OpenAPIClient:
                 self._connect()
             else:
                 self._subscribe(self.spot_symbols)
+                self._subscribe_m1()
 
     # --- data ---
     def _hist(self, payload):

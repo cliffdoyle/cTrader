@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  Bell, BookOpen, Bot, CandlestickChart, ChevronsLeft, ChevronsRight, FlaskConical, LayoutGrid, LogOut, Moon, Newspaper, Radar, ShieldCheck, Sun,
+  Bell, BookOpen, Bot, CandlestickChart, ChevronsLeft, ChevronsRight, FlaskConical, LayoutGrid, LogOut, Moon, MoreHorizontal, Newspaper, ShieldCheck, Sun,
 } from "lucide-react";
 import { api, setUnauthorizedHandler } from "./api";
 import { BRAND } from "./brand";
@@ -16,6 +16,7 @@ import { BacktestPage } from "./pages/Backtest";
 import { Toasts, useAlerts } from "./components/Alerts";
 import { Terminal } from "./pages/Terminal";
 import { ChartLab } from "./pages/ChartLab";
+import { disablePush, pushSupported } from "./lib/push";
 
 type Route = "charts" | "backtest" | "portfolio" | "automation" | "journal" | "alerts" | "news" | "admin" | "chart-lab";
 const ROUTES: Route[] = ["charts", "backtest", "portfolio", "automation", "journal", "alerts", "news", "admin", "chart-lab"];
@@ -25,16 +26,47 @@ const route = (): Route => {
   return ROUTES.includes(r) ? r : "charts";
 };
 
-const NAV: { id: Route | "scanner"; label: string; icon: React.ReactNode; href?: string }[] = [
+const NAV: { id: Route; label: string; icon: React.ReactNode }[] = [
   { id: "charts", label: "Charts", icon: <CandlestickChart size={17} /> },
-  { id: "scanner", label: "Scanner", icon: <Radar size={17} />, href: "/" },
+  { id: "automation", label: "Automation", icon: <Bot size={17} /> },
+  { id: "alerts", label: "Alerts", icon: <Bell size={17} /> },
   { id: "backtest", label: "Backtest", icon: <FlaskConical size={17} /> },
   { id: "portfolio", label: "Portfolio", icon: <LayoutGrid size={17} /> },
-  { id: "automation", label: "Automation", icon: <Bot size={17} /> },
   { id: "journal", label: "Journal", icon: <BookOpen size={17} /> },
-  { id: "alerts", label: "Alerts", icon: <Bell size={17} /> },
   { id: "news", label: "News", icon: <Newspaper size={17} /> },
 ];
+const PRIMARY: Route[] = ["charts", "automation", "alerts", "backtest"];
+
+/** Phones: a bottom tab bar (the sidebar is hidden under 900 px) with the rest in a "More" sheet. */
+function MobileNav({ page, user, onLogout, unread }: { page: Route; user: User; onLogout: () => void; unread: number }) {
+  const [more, setMore] = useState(false);
+  const [theme, toggleTheme] = useTheme();
+  useEffect(() => setMore(false), [page]);
+  const rest = NAV.filter((n) => !PRIMARY.includes(n.id));
+  return (
+    <>
+      {more && (
+        <div className="sheet-bg" onClick={() => setMore(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            {rest.map((n) => <a key={n.id} href={`#/${n.id}`} className={page === n.id ? "on" : ""}>{n.icon}<span>{n.label}</span></a>)}
+            {user.role === "admin" && <a href="#/admin" className={page === "admin" ? "on" : ""}><ShieldCheck size={17} /><span>Admin</span></a>}
+            <button onClick={toggleTheme}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}<span>{theme === "dark" ? "Light mode" : "Dark mode"}</span></button>
+            <button onClick={onLogout}><LogOut size={17} /><span>Sign out · {user.name || user.login}</span></button>
+          </div>
+        </div>
+      )}
+      <nav className="mnav">
+        {NAV.filter((n) => PRIMARY.includes(n.id)).map((n) => (
+          <a key={n.id} href={`#/${n.id}`} className={page === n.id ? "on" : ""}>
+            {n.icon}<span>{n.id === "automation" ? "Auto" : n.id === "backtest" ? "Tests" : n.label}</span>
+            {n.id === "alerts" && unread > 0 && <i className="side-badge">{unread > 99 ? "99+" : unread}</i>}
+          </a>
+        ))}
+        <button className={more ? "on" : ""} onClick={() => setMore((v) => !v)}><MoreHorizontal size={17} /><span>More</span></button>
+      </nav>
+    </>
+  );
+}
 
 function Sidebar({ page, user, onLogout, unread }: { page: Route; user: User; onLogout: () => void; unread: number }) {
   const [wide, setWide] = useState(() => localStorage.getItem("nova.sidebar") !== "narrow");
@@ -54,7 +86,7 @@ function Sidebar({ page, user, onLogout, unread }: { page: Route; user: User; on
       </div>
       <div className="side-nav">
         {NAV.map((n) => (
-          <a key={n.id} href={n.href || `#/${n.id}`} className={`side-btn ${page === n.id ? "on" : ""}`} title={n.label}>
+          <a key={n.id} href={`#/${n.id}`} className={`side-btn ${page === n.id ? "on" : ""}`} title={n.label}>
             {n.icon}{wide && <span>{n.label}</span>}
             {n.id === "alerts" && unread > 0 && <i className="side-badge">{unread > 99 ? "99+" : unread}</i>}
           </a>
@@ -121,6 +153,7 @@ export default function App() {
       }} />
     );
   const logout = async () => {
+    if (pushSupported()) await disablePush().catch(() => {}); // this device stops receiving the member's private alerts
     await api.post("/auth/logout").catch(() => {});
     setUser(null);
   };
@@ -128,6 +161,7 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar page={page} user={user} onLogout={logout} unread={al.unread} />
+      <MobileNav page={page} user={user} onLogout={logout} unread={al.unread} />
       <Toasts toasts={al.toasts} dismiss={al.dismiss} />
       <main className="content">
         {page === "charts" && <Terminal symbols={symbols} quotes={quotes} ai={ai} admin={user.role === "admin"} />}
@@ -143,7 +177,7 @@ export default function App() {
           <Soon crumb="Journal" title="Journal" intro="Your trade history synced from your broker, with statistics at a glance."
             plan={["Read-only sync from cTrader", "Win rate, R multiples, best sessions and markets", "Notes and screenshots per trade"]} />
         )}
-        {page === "alerts" && <AlertsPage symbols={symbols} quotes={quotes} feed={al.feed} markSeen={al.markSeen} reload={al.reload} />}
+        {page === "alerts" && <AlertsPage symbols={symbols} quotes={quotes} feed={al.feed} markSeen={al.markSeen} reload={al.reload} admin={user.role === "admin"} />}
         {page === "news" && (
           <Soon crumb="News" title="News" intro="Economic calendar and headlines."
             plan={["High-impact events per currency with times in New York", "Warnings on the chart before news"]} />

@@ -1,5 +1,6 @@
 """Entry point: python -m ictscan  → scanner thread + dashboard on http://127.0.0.1:8765"""
 import logging
+import os
 import socket
 import sys
 import threading
@@ -29,8 +30,9 @@ def main():
         log.warning("Port %s already in use; another scanner instance is probably running. Exiting.", WEB_PORT)
         return
     store = Store(DB_PATH)
-    scanner = Scanner(store)
-    threading.Thread(target=scanner.run_forever, name="scanner", daemon=True).start()
+    scanner = Scanner(store)  # owns the cTrader connection; its old multi-strategy scan loop is retired (2026-12-21)
+    if os.environ.get("ICTSCAN_LEGACY_SCAN") == "1":
+        threading.Thread(target=scanner.run_forever, name="scanner", daemon=True).start()
     # Live quotes for every market: the terminal's watchlist and charts tick on all of them (dashboard symbols first).
     live_syms = tuple(dict.fromkeys((*(DASHBOARD_SYMBOLS or ()), *SYMBOLS, *M4H_SYMBOLS)))
     threading.Thread(target=scanner.run_live, args=(live_syms,), name="live", daemon=True).start()

@@ -797,3 +797,51 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .primary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .sel-del.trade { color: var(--up); }
 @media (max-width: 900px) { .auto-grid { grid-template-columns: 1fr; } }
+
+/* IFVG scanner card + phone notifications */
+.stage-chip { height: 18px; padding: 0 7px; border-radius: 6px; display: inline-grid; place-items: center; font-size: 10px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; background: var(--sunk2); color: var(--muted); white-space: nowrap; }
+.stage-chip.entry { background: var(--up); color: #fff; }
+.stage-chip.sweep { background: var(--gold-soft); color: var(--gold-deep); }
+.stage-chip.tap { background: var(--up-soft); color: var(--up); }
+.kind-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; margin: 8px 0 12px; }
+
+/* ===== Phones (mobile first: bottom tab bar, sheets, wrapped chart header) ===== */
+.mnav, .sheet-bg { display: none; }
+@media (max-width: 900px) {
+  .app { flex-direction: column; height: 100dvh; }
+  .content { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
+  .mnav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 80; height: calc(60px + env(safe-area-inset-bottom)); padding: 5px 6px env(safe-area-inset-bottom); gap: 4px; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.06); }
+  .mnav a, .mnav button { flex: 1; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10.5px; font-weight: 600; color: var(--muted); border-radius: 12px; }
+  .mnav .on { color: var(--text); background: var(--sunk2); }
+  .mnav .side-badge { top: 3px; right: calc(50% - 22px); }
+  .sheet-bg { display: block; position: fixed; inset: 0; z-index: 79; background: rgba(0, 0, 0, 0.28); }
+  .sheet { position: absolute; left: 8px; right: 8px; bottom: calc(68px + env(safe-area-inset-bottom)); background: var(--panel); border-radius: 18px; padding: 8px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; animation: fadeUp 0.15s; }
+  .sheet a, .sheet button { display: flex; align-items: center; gap: 12px; padding: 13px 12px; border-radius: 12px; font-size: 14px; font-weight: 600; color: var(--text); text-align: left; }
+  .sheet .on { background: var(--sunk2); }
+  .toasts { left: 10px; right: 10px; bottom: calc(70px + env(safe-area-inset-bottom)); width: auto; }
+  .page { padding: 14px 12px 24px; }
+  .page h1 { font-size: 22px; }
+  /* the terminal scrolls as one column: chart, then the cards (grid rows would shrink under the scroller) */
+  .term { display: flex; flex-direction: column; }
+  .term > .chart-col, .term > .term-side { flex: none; }
+  .crumbs { margin-bottom: 8px; }
+  /* chart: fewer controls, menus as bottom sheets */
+  .chart-head .engine-pill, .chart-head .scale-pill, .chart-head [title="Download PNG"], .chart-head [title="Copy chart image"], .chart-head [title^="Go to date"] { display: none; }
+  .chart-head .menu { position: fixed; left: 8px; right: 8px; top: auto; bottom: calc(68px + env(safe-area-inset-bottom)); max-height: 62dvh; overflow-y: auto; z-index: 85; }
+  .tool-pill { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .tool-pill::-webkit-scrollbar { display: none; }
+  /* dialogs as bottom sheets */
+  .modal-bg { place-items: end center; }
+  .modal, .modal.ticket { width: 100vw; max-height: 92dvh; border-radius: 20px 20px 0 0; overflow-y: auto; padding-bottom: env(safe-area-inset-bottom); }
+  .field-row { flex-wrap: wrap; }
+  .field-row .field { flex: 1 1 130px; }
+  .signal-row, .log-row { flex-wrap: wrap; }
+  .kind-grid { grid-template-columns: 1fr; }
+  .table.compact td, .table.compact th { padding: 8px 8px; }
+  input, select, textarea { font-size: 16px; } /* iOS zooms into smaller inputs */
+}
+@media (max-width: 600px) {
+  .chart-card { height: max(320px, 56dvh); }
+  .legend { font-size: 11px; }
+  .text-pill { padding: 0 9px; }
+}

@@ -1,46 +1,47 @@
-import { ArrowUpRight, Flag, Star } from "lucide-react";
+import { Flag } from "lucide-react";
 import type { ScanRow } from "../../types";
-import { dirOf } from "./SetupCard";
+
+const STAGE: Record<ScanRow["stage"], string> = { entry: "Entry", sweep: "Swept", tap: "FVG tap", bias: "Bias", none: "—" };
 
 function Row({ r, current, flagged, onPick }: { r: ScanRow; current: string; flagged: boolean; onPick: (s: string) => void }) {
-  const dir = dirOf(r.bias);
-  const tone = r.score === null ? "" : r.score >= 75 ? "good" : r.score >= 50 ? "mid" : "low";
+  const dir = r.side === "long" ? "buy" : r.side === "short" ? "sell" : null;
   return (
     <button className={`scan-row ${r.symbol === current ? "current" : ""}`} onClick={() => onPick(r.symbol)}>
       {flagged ? <Flag size={12} className="gold-fill" /> : <span className="flag-gap" />}
       <b>{r.symbol}</b>
       {dir ? <span className={`badge ${dir}`}>{dir}</span> : <span />}
       <span className="grow" />
-      {r.setups > 0 ? <Star size={12} className="gold-fill" /> : <span className="dash">—</span>}
-      <span className={`score-badge ${tone}`}>{r.score ?? "—"}</span>
+      <span className={`stage-chip ${r.stage}`}>{STAGE[r.stage]}</span>
     </button>
   );
 }
 
-export function ScannerCard({ rows, flags, current, onPick, live }: {
+/** The IFVG playbook across every market (live Rust engine): furthest stage first. */
+export function ScannerCard({ rows, flags, current, onPick, live, engine }: {
   rows: ScanRow[]; flags: string[]; current: string; onPick: (s: string) => void; live: number;
+  engine?: { status: string; loaded: number; markets: number } | null;
 }) {
   const flagged = flags.map((f) => rows.find((r) => r.symbol === f)).filter(Boolean) as ScanRow[];
-  const scanned = rows
-    .filter((r) => !flags.includes(r.symbol) && ((r.score ?? 0) >= 60 || r.setups > 0))
-    .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.setups - a.setups)
-    .slice(0, 10);
+  const inPlay = rows.filter((r) => !flags.includes(r.symbol) && (r.stage === "entry" || r.stage === "sweep"));
+  const watching = rows.filter((r) => !flags.includes(r.symbol) && (r.stage === "tap" || r.stage === "bias")).slice(0, 12);
   return (
     <section className="card scanner-card">
       <header className="card-head">
-        <span>Scanner</span>
-        <a className="open-link" href="/" title="Open the full scanner">Open <ArrowUpRight size={12} /></a>
+        <span>IFVG scanner</span>
+        {engine && engine.status !== "live" && <span className="badge soft">{engine.status === "loading" ? `loading ${engine.loaded}/${engine.markets}` : engine.status}</span>}
       </header>
       <div className="inset list">
-        <div className="list-label">Flagged · {flagged.length}</div>
+        {!!flagged.length && <div className="list-label">Flagged · {flagged.length}</div>}
         {flagged.map((r) => <Row key={r.symbol} r={r} current={current} flagged onPick={onPick} />)}
-        {!flagged.length && <div className="empty small">Flag a market with the flag next to its name.</div>}
-        <div className="list-label">Scanned · {scanned.length}</div>
-        {scanned.map((r) => <Row key={r.symbol} r={r} current={current} flagged={false} onPick={onPick} />)}
-        {!scanned.length && <div className="empty small">No market scores 60+ right now.</div>}
+        <div className="list-label">In play · {inPlay.length}</div>
+        {inPlay.map((r) => <Row key={r.symbol} r={r} current={current} flagged={false} onPick={onPick} />)}
+        {!inPlay.length && <div className="empty small">No market has swept liquidity in its window yet.</div>}
+        <div className="list-label">Watching · {watching.length}</div>
+        {watching.map((r) => <Row key={r.symbol} r={r} current={current} flagged={false} onPick={onPick} />)}
+        {!watching.length && <div className="empty small">No market has a daily bias for the next window.</div>}
       </div>
       <footer className="card-foot">
-        <span>{rows.length} markets scanned</span>
+        <span>{rows.length} markets · bias → tap → sweep → entry</span>
         <span className={`live-dot-txt ${live ? "on" : ""}`}><i />{live ? "live" : "closed"}</span>
       </footer>
     </section>

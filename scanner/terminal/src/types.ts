@@ -51,7 +51,7 @@ export type Bar = { time: number; open: number; high: number; low: number; close
 /** Automation: the connected trading account (`/api/v2/trade/state`). */
 export type TradeSettings = {
   enabled: boolean; account: string; max_risk_pct: number; daily_loss_pct: number; max_positions: number;
-  default_risk_pct: number; signals: "approve" | "off";
+  default_risk_pct: number; signals: "auto" | "approve" | "off";
 };
 export type TradePosition = { id: number; symbol: string; side: "buy" | "sell"; volume: number; lots: number | null; entry: number | null;
   sl: number | null; tp: number | null; opened: number; pnl: number; comment?: string };
@@ -65,7 +65,7 @@ export type TradeState = {
   account?: { login: string; balance: number; equity: number; currency: string; leverage: number; live: boolean; broker: string } | null;
   positions?: TradePosition[]; orders?: TradeOrder[];
   day?: { start: number; start_equity: number; pnl: number; pct: number; limit_pct: number; halted: boolean };
-  signals: TradeSignal[]; log: TradeLog[]; runner: { t: number | null; status: string; message: string } | null;
+  signals: TradeSignal[]; log: TradeLog[]; engine: ScanEngine | null;
 };
 export type TradePreview = { symbol: string; side: "buy" | "sell"; type: string; entry: number; sl: number; tp: number | null; volume: number;
   lots: number; risk: number; risk_pct: number | null; risk_req: number | null; reward: number | null; rr: number | null; currency: string; bid: number; ask: number;
@@ -104,7 +104,10 @@ export type AIReview = {
   answer?: string;
 };
 
-export type ScanRow = { symbol: string; score: number | null; bias: string | null; setups: number; passed: number };
+/** The live IFVG engine (`/scanner`, `/trade/state`). */
+export type ScanEngine = { status: string; loaded: number; markets: number; last_scan: number | null; scan_ms: number | null; error: string | null };
+export type ScanRow = { symbol: string; stage: "entry" | "sweep" | "tap" | "bias" | "none"; side: "long" | "short" | null; window: string | null;
+  active: boolean; t: number };
 
 
 export type PriceAlert = {

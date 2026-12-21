@@ -259,7 +259,7 @@ class TradeDesk:
                 elif k == "enabled":
                     v = bool(v)
                 elif k == "signals":
-                    v = v if v in ("approve", "off") else "approve"
+                    v = v if v in ("auto", "approve", "off") else "approve"
                 else:
                     v = str(v).strip()
                 new[k] = v

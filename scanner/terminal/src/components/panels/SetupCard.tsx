@@ -1,6 +1,5 @@
 import { Check, RefreshCw, Star, X } from "lucide-react";
 import type { Analysis, CheckItem } from "../../types";
-import { BRAND } from "../../brand";
 import { ScoreRing } from "./ScoreRing";
 
 export const dirOf = (bias: string | null | undefined) => (bias === "bullish" ? "buy" : bias === "bearish" ? "sell" : null);
@@ -15,18 +14,18 @@ export function SetupCard({ data, loading, active, onPick, onRefresh }: {
   return (
     <section className="card setup-card">
       <header className="card-head">
-        <span>{BRAND.name} setup</span>
+        <span>IFVG playbook</span>
         <button className="icon-btn" title="Refresh" onClick={onRefresh} disabled={loading}><RefreshCw size={13} className={loading ? "spin" : ""} /></button>
       </header>
       <div className="score-row">
         <ScoreRing score={data?.score ?? null} />
         <div>
-          <div className="eyebrow-s">Trade score</div>
+          <div className="eyebrow-s">Steps done</div>
           <div className="score-line"><b>{data?.score ?? "—"}</b><span>/100</span>{(data?.score ?? 0) >= 75 && <Star size={13} className="gold-fill" />}</div>
           <div className="badges">
             {dir && <span className={`badge ${dir}`}>{dir}</span>}
-            {data?.bias && <span className="badge soft">HTF {data.bias}</span>}
-            {!data?.bias && <span className="badge soft">No HTF bias</span>}
+            {data?.bias && <span className="badge soft">Daily {data.bias}</span>}
+            {!data?.bias && <span className="badge soft">No daily bias</span>}
           </div>
         </div>
       </div>
@@ -42,11 +41,11 @@ export function SetupCard({ data, loading, active, onPick, onRefresh }: {
         {bonus.map((c) => (
           <button key={c.id} className={`check-row bonus ${active === c.id ? "active" : ""}`} onClick={() => onPick(c)} title={c.detail}>
             <span className="ck star"><Star size={11} /></span>
-            <span className="ck-txt"><b>{c.label.replace("Scanner setup: ", "")}</b><em>{c.detail}</em></span>
-            <span className="badge gold">Bonus</span>
+            <span className="ck-txt"><b>{c.label}</b><em>{c.detail}</em></span>
+            <span className="badge soft">Next</span>
           </button>
         ))}
-        {data && !data.checklist.length && <div className="empty small">The scanner has no data for this market yet.</div>}
+        {data && !data.checklist.length && <div className="empty small">{data.note}</div>}
         {!data && <div className="empty small">Loading…</div>}
       </div>
     </section>

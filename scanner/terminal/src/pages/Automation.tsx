@@ -198,16 +198,19 @@ export function Automation({ user }: { user: User }) {
           </section>
 
           <section className="card">
-            <header className="card-head"><span>Signals · IFVG NAS100</span><span className="grow" />
+            <header className="card-head"><span>Signals · IFVG on every market</span><span className="grow" />
               {s && (
                 <div className="seg">
+                  <button className={s.signals === "auto" ? "on" : ""} onClick={() => {
+                    if (window.confirm("Auto: every new IFVG entry on any market is sent at the market straight away (default risk, all guards apply). Switch on?")) save({ signals: "auto" }, "Auto mode on");
+                  }}>Auto</button>
                   <button className={s.signals === "approve" ? "on" : ""} onClick={() => save({ signals: "approve" })}>Ask me</button>
                   <button className={s.signals === "off" ? "on" : ""} onClick={() => save({ signals: "off" })}>Off</button>
                 </div>
               )}
             </header>
-            <p className="small muted">The backtest engine runs the IFVG playbook live in its windows (Asian 20:00–00:00, NY 08:30–12:00). A new trade shows up here for 10 minutes; <b>Approve</b> sends it at the market with its stop and target at your default risk. Best tested version: +0.12 R/trade, PF 1.15 — below the platform's pass bar, so treat this as a forward test on demo.</p>
-            {st?.runner && <p className="small muted"><Signal size={12} /> Last check {st.runner.t ? nyTime(st.runner.t) : "—"} NY · {st.runner.status} · {st.runner.message}</p>}
+            <p className="small muted">The Rust engine follows the IFVG playbook on all {st?.engine?.markets ?? 46} markets from the broker's live 1m candles (windows: Asian 20:00–00:00, NY 08:30–12:00 New York). An entry is {s?.signals === "auto" ? <b>placed at once</b> : s?.signals === "approve" ? <>shown here for 10 minutes — <b>Approve</b> places it</> : "only alerted"} with its stop and target at your default risk. Tested only on NAS100 (+0.12 R/trade, PF 1.15): a forward test on demo.</p>
+            {st?.engine && <p className="small muted"><Signal size={12} /> Engine {st.engine.status}{st.engine.status === "loading" ? ` ${st.engine.loaded}/${st.engine.markets}` : ""} · last scan {st.engine.last_scan ? nyTime(st.engine.last_scan) : "—"} NY{st.engine.scan_ms != null ? ` (${st.engine.scan_ms} ms)` : ""}{st.engine.error ? ` · ${st.engine.error}` : ""}</p>}
             {!pending.length && <div className="empty small">No signal waiting.</div>}
             {pending.map((x) => {
               const left = Math.max(0, Math.round((x.expires_at * 1000 - Date.now()) / 60000));

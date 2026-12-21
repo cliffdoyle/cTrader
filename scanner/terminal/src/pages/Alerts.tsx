@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { AlertFeed, PriceAlert, Quote, SymbolInfo } from "../types";
 import { fmtPrice } from "../lib/time";
 import { Page } from "./Soon";
+import { PushCard } from "../components/PushCard";
 
 const COND = { above: "Rises to", below: "Falls to", cross: "Crosses" } as const;
 const ago = (iso: string) => {
@@ -14,8 +15,8 @@ const ago = (iso: string) => {
   return new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
 };
 
-export function AlertsPage({ symbols, quotes, feed, markSeen, reload }: {
-  symbols: SymbolInfo[]; quotes: Record<string, Quote>; feed: AlertFeed | null; markSeen: () => void; reload: () => void;
+export function AlertsPage({ symbols, quotes, feed, markSeen, reload, admin }: {
+  symbols: SymbolInfo[]; quotes: Record<string, Quote>; feed: AlertFeed | null; markSeen: () => void; reload: () => void; admin?: boolean;
 }) {
   const [alerts, setAlerts] = useState<PriceAlert[]>([]);
   const [meta, setMeta] = useState({ email: false, login_is_email: false, live: true });
@@ -65,10 +66,11 @@ export function AlertsPage({ symbols, quotes, feed, markSeen, reload }: {
   };
 
   return (
-    <Page crumb="Alerts" title="Alerts" intro="Price alerts on any market, plus the scanner's signals — they pop up wherever you are in the terminal."
+    <Page crumb="Alerts" title="Alerts" intro="Your price alerts plus the live IFVG engine's stages on every market — in the terminal and, once turned on, on your phone."
       aside={<button className="ghost-btn" onClick={toggleSound}>{sound ? <Volume2 size={13} /> : <VolumeX size={13} />} Sound {sound ? "on" : "off"}</button>}>
       <div className="alerts-grid">
         <div className="col">
+          <PushCard admin={!!admin} />
           <form className="card" onSubmit={add}>
             <header className="card-head"><span>New price alert</span></header>
             <div className="field-row">
@@ -136,7 +138,7 @@ export function AlertsPage({ symbols, quotes, feed, markSeen, reload }: {
           <header className="card-head">
             <span>Activity</span>
             <div className="seg">
-              {(["all", "price", "scanner"] as const).map((t) => <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t === "all" ? "All" : t === "price" ? "Price" : "Scanner"}</button>)}
+              {(["all", "price", "scanner"] as const).map((t) => <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{t === "all" ? "All" : t === "price" ? "Price" : "IFVG"}</button>)}
             </div>
             <button className="icon-btn" title="Refresh" onClick={reload}><Radar size={13} /></button>
           </header>

@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from ictscan import signals as sigmod
 from ictscan.mcp import MCPUnavailable
 from ictscan.openapi import OpenAPIClient
 from ictscan.trading import (CLOSE_POSITION, LIMIT, MARKET, NEW_ORDER, STOP, OrderUnknown, TradeDesk, TradeError, TradingClient,
@@ -254,35 +253,108 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn(CLOSE_POSITION, OpenAPIClient.allowed)
 
 
-class SignalRunnerTests(unittest.TestCase):
-    def test_fresh_open_trades_become_signals_once(self):
-        now = 1797431100 + 30
-        desk = mock.Mock()
-        desk.add_signal.side_effect = [True, False]
-        rows = [[1797431100 - 300 * i, 1, 2, 0.5, 1.5, 1] for i in range(200, 0, -1)]
-        charts = mock.Mock(history_batches=lambda sym, tf, a, b: iter([rows]))
-        out = {"trades": [
-            {"dir": "short", "t_entry": 1797431100, "entry": 26089.5, "stop": 26145.1, "target": 25952.5, "outcome": "open", "ev": {}},
-            {"dir": "long", "t_entry": 1797431100 - 3600, "entry": 1, "stop": 0, "target": 2, "outcome": "open"},  # too old
-            {"dir": "long", "t_entry": 1797431100 - 600, "entry": 1, "stop": 0, "target": 2, "outcome": "stop"}]}
-        run = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(out).encode(), stderr=b""))
-        with mock.patch.object(sigmod.subprocess, "run", run):
-            r = sigmod.SignalRunner(desk, charts, engine="nova-bt")
-            first, second = r.run_once(now), r.run_once(now)
-        self.assertEqual([s["id"] for s in first], ["ifvg:NAS100:short:1797431100"])
-        self.assertEqual(second, [])
-        self.assertEqual(desk.notify.call_count, 1)
-        req = json.loads(run.call_args_list[0].kwargs["input"])
-        self.assertTrue(req["params"]["live"])
-        self.assertTrue(all(b[0] + 300 <= now for b in req["markets"][0]["tfs"]["m5"]))  # closed candles only
+WS = 1797427800  # the NY window of 16 Dec 2026 (08:30 → 12:00 New York)
 
-    def test_windows(self):
-        def at(h, m):
-            return int(datetime(2026, 12, 21, h, m, tzinfo=NY).timestamp())
-        self.assertTrue(sigmod.in_window(at(9, 0)))
-        self.assertTrue(sigmod.in_window(at(21, 30)))
-        self.assertFalse(sigmod.in_window(at(14, 0)))
 
+def scan_result(now, tap_t=None, sweep=False, trades=()):
+    side = {"bias": True, "bias_t": now - 86400, "tap": {"tf": "h4", "lo": 100.0, "hi": 110.0, "t": tap_t, "formed": 0} if tap_t else None,
+            "sweep": {"kind": "Asian session", "side": "low", "level": 95.0, "t": now - 60} if sweep else None}
+    return {"status": {"window": {"name": "ny", "ws": WS, "we": WS + 12600, "active": True},
+                       "levels": {"high": {"price": 120.0, "kind": "previous day"}, "low": {"price": 95.0, "kind": "Asian session"}},
+                       "long": side, "short": {"bias": False, "bias_t": 0, "tap": None, "sweep": None}},
+            "trades": list(trades)}
+
+
+class FakeEngine:
+    def __init__(self):
+        self.results, self.calls = {}, []
+
+    def call(self, obj):
+        self.calls.append(obj)
+        if obj["op"] == "scan":
+            return {"op": "scan", "ms": 1.0, "markets": {s: self.results[s] for s in obj["symbols"] if s in self.results}}
+        return {"op": "ok"}
+
+
+class LiveIFVGTests(unittest.TestCase):
+    def setUp(self):
+        from ictscan.ifvg_live import LiveIFVG
+        self.tmp = tempfile.TemporaryDirectory()
+        self.events = []
+        self.desk = mock.Mock()
+        self.desk.settings.return_value = {"signals": "auto"}
+        self.desk.add_signal.return_value = True
+        self.live = LiveIFVG(str(Path(self.tmp.name) / "p.db"), mock.Mock(), mock.Mock(), self.desk, self.events.append,
+                             markets=["NAS100", "EURUSD"], engine_path="nova-bt")
+        self.live.engine = FakeEngine()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def scan(self, sym, res, now):
+        self.live.engine.results[sym] = res
+        self.live._scan([sym], now)
+
+    def test_first_scan_records_quietly_then_each_new_stage_alerts_once(self):
+        now = 1797431100
+        self.scan("NAS100", scan_result(now, tap_t=now - 7200), now)  # after a restart: today's bias + tap are not re-alerted
+        self.assertEqual(self.events, [])
+        self.scan("NAS100", scan_result(now + 60, tap_t=now - 7200, sweep=True), now + 60)
+        self.scan("NAS100", scan_result(now + 120, tap_t=now - 7200, sweep=True), now + 120)  # nothing new
+        self.assertEqual([e["stage"] for e in self.events], ["sweep"])
+        self.assertEqual([e["stage"] for e in self.live.events()], ["sweep"])  # quiet ones stay out of the feed
+
+    def test_an_entry_alerts_and_goes_to_the_desk_in_auto_mode_and_exits_follow(self):
+        now = 1797431100
+        tr = {"dir": "long", "t_entry": now, "entry": 105.0, "stop": 100.0, "target": 115.0, "outcome": "open", "r": 0, "exit": 105.0,
+              "t_exit": 0, "ev": {}}
+        self.scan("EURUSD", scan_result(now, trades=[tr]), now + 30)
+        self.assertEqual([e["stage"] for e in self.events], ["entry"])  # an entry alerts even on a first scan
+        sig = self.desk.add_signal.call_args.args[0]
+        self.assertEqual((sig["id"], sig["stop"], sig["target"]), (f"ifvg:EURUSD:long:{now}", 100.0, 115.0))
+        self.assertEqual(self.live.executor.get_nowait(), sig["id"])
+        self.scan("EURUSD", scan_result(now, trades=[{**tr, "outcome": "target", "t_exit": now + 600, "r": 1.9, "exit": 115.0}]), now + 660)
+        self.assertEqual(self.events[-1]["stage"], "exit")
+        self.assertIn("target hit (+1.90R)", self.events[-1]["title"])
+        old = {**tr, "t_entry": now - 3600}  # an entry the engine only finds late is not traded
+        self.scan("EURUSD", scan_result(now, trades=[old]), now + 30)
+        self.assertEqual(self.desk.add_signal.call_count, 1)
+
+    def test_signals_off_still_alerts_but_sends_nothing_to_the_desk(self):
+        self.desk.settings.return_value = {"signals": "off"}
+        now = 1797431100
+        tr = {"dir": "short", "t_entry": now, "entry": 105.0, "stop": 110.0, "target": 95.0, "outcome": "open", "r": 0, "exit": 0, "t_exit": 0}
+        self.scan("NAS100", scan_result(now, trades=[tr]), now + 30)
+        self.assertEqual(len(self.events), 1)
+        self.desk.add_signal.assert_not_called()
+
+    def test_setup_card_and_board(self):
+        now = 1797431100
+        tr = {"dir": "long", "t_entry": now, "entry": 105.0, "stop": 100.0, "target": 115.0, "outcome": "open", "r": 0, "exit": 0, "t_exit": 0}
+        self.scan("NAS100", scan_result(now, tap_t=now - 7200, sweep=True, trades=[tr]), now + 30)
+        self.scan("EURUSD", scan_result(now, tap_t=now - 60), now + 30)
+        a = self.live.analysis("NAS100")
+        self.assertEqual(([i["status"] for i in a["checklist"]], a["bias"], a["score"]), (["pass"] * 4, "bullish", 100))
+        self.assertEqual(a["checklist"][1]["highlight"], {"type": "zone", "low": 100.0, "high": 110.0, "dir": "bullish", "label": "H4 FVG"})
+        self.assertEqual(a["checklist"][3]["highlight"]["type"], "position")
+        self.assertEqual([(r["symbol"], r["stage"]) for r in self.live.board()], [("NAS100", "entry"), ("EURUSD", "tap")])
+
+    def test_the_rust_daemon_answers(self):
+        from ictscan.backtests import find_engine
+        from ictscan.ifvg_live import PARAMS, Engine
+        path = find_engine()
+        if not path:
+            self.skipTest("nova-bt not built")
+        e = Engine(path)
+        e.start()
+        try:
+            self.assertEqual(e.call({"op": "config", "params": PARAMS, "events": [], "markets": {"X": {"spread": 0, "cost": 0}}})["op"], "ok")
+            e.call({"op": "bars", "symbol": "X", "tf": "m1", "rows": [[0, 1, 2, 0.5, 1.5, 1]]})
+            self.assertEqual(e.call({"op": "scan", "symbols": ["X"], "now": 60})["markets"]["X"]["bars"]["m1"], 0)
+            with self.assertRaises(RuntimeError):
+                e.call({"op": "nope"})
+        finally:
+            e.stop()
 
 if __name__ == "__main__":
     unittest.main()

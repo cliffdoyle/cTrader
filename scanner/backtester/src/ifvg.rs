@@ -76,7 +76,7 @@ fn ny_to_utc(local: i64) -> i64 {
     local - ny_offset(u)
 }
 /// Start (UTC) of the trading day (17:00 New York → 17:00) containing t.
-fn day_start(t: i64) -> i64 {
+pub(crate) fn day_start(t: i64) -> i64 {
     let local = t + ny_offset(t);
     ny_to_utc((local - 17 * H).div_euclid(DAY) * DAY + 17 * H)
 }
@@ -471,7 +471,9 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                 (ny_to_utc(local_day + 20 * H), ny_to_utc(local_day + DAY))
             };
             let (ws_i, jb0) = (bisect_left_t(m5, ws), bisect_left_t(tb, ws));
-            if jb0 >= tb.len() || tb[jb0].e > we {
+            // live: a window with closed 1m candles counts before its first 5m candle closes (1m triggers fire at once)
+            let m1_in = |m1: &[Bar]| { let i = bisect_left_t(m1, ws); i < m1.len() && m1[i].e <= we };
+            if (jb0 >= tb.len() || tb[jb0].e > we) && !(p.live && multi && m1_in(s.m1)) {
                 continue;
             }
             let ds = day_start(ws);
@@ -618,6 +620,50 @@ fn vol_ratio(d1: &[Bar], n: usize) -> Vec<f64> {
         .collect()
 }
 
+/// Builds one side's view of the market (longs on real prices, shorts on mirrored ones) and hands it to `f`.
+#[allow(clippy::too_many_arguments)]
+fn with_side<R>(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Params, long: bool, f: impl FnOnce(&Side) -> R) -> R {
+    let (d1s, h4s, h1s, m5s) = if long { (d1.to_vec(), h4.to_vec(), h1.to_vec(), m5.to_vec()) } else { (mirror(d1), mirror(h4), mirror(h1), mirror(m5)) };
+    let m15s = aggregate(&m5s, 900);
+    let m5_lo = RangeMin::new(m5s.iter().map(|b| b.l).collect());
+    let max_age = (p.zone_age_days * DAY as f64) as i64;
+    let mut tp_list = Vec::new();
+    let tfs: &[(&'static str, &[Bar])] = match p.levels.as_str() {
+        "h4d1" => &[("h4", &h4s), ("d1", &d1s)],
+        "d1" => &[("d1", &d1s)],
+        "none" => &[],
+        _ => &[("h1", &h1s), ("h4", &h4s), ("d1", &d1s)],
+    };
+    for (name, htf) in tfs {
+        taps(htf, name, &m5s, &m5_lo, max_age, p.zone_min_atr, &mut tp_list);
+    }
+    tp_list.sort_by_key(|x| x.t);
+    let tb_secs = if p.trigger_tf == "m15" { 900 } else { 300 };
+    let side = Side {
+        d1: &d1s,
+        m1,
+        h1: &h1s,
+        m5: &m5s,
+        m15: &m15s,
+        tb: if tb_secs == 900 { &m15s } else { &m5s },
+        tb_secs,
+        m5_hi: RangeMin::new(m5s.iter().map(|b| -b.h).collect()),
+        m5_close: RangeMin::new(if p.zone_hold { m5s.iter().map(|b| b.c).collect() } else { Vec::new() }),
+        m5_lo,
+        m15_hi: RangeMin::new(m15s.iter().map(|b| -b.h).collect()),
+        m15_lo: RangeMin::new(m15s.iter().map(|b| b.l).collect()),
+        m15_atr: atr_py(&m15s, 14),
+        m15_sw: swings(&m15s, 2),
+        m5_atr: atr_py(&m5s, 14),
+        h1_highs: swings(&h1s, p.swing_n).0,
+        h1_rmax: RangeMin::new(h1s.iter().map(|b| -b.h).collect()),
+        h1_atr: atr_py(&h1s, 14),
+        d1_vol: vol_ratio(&d1s, 100),
+        taps: tp_list,
+    };
+    f(&side)
+}
+
 /// All playbook trades for one market. `events` = news release times (unix, UTC).
 #[allow(clippy::too_many_arguments)]
 pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Params, spread: f64, cost: f64, symbol: &str, events: &[i64]) -> Vec<Trade> {
@@ -626,45 +672,7 @@ pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Param
     }
     let mut cands = Vec::new();
     for long in [true, false] {
-        let (d1s, h4s, h1s, m5s) = if long { (d1.to_vec(), h4.to_vec(), h1.to_vec(), m5.to_vec()) } else { (mirror(d1), mirror(h4), mirror(h1), mirror(m5)) };
-        let m15s = aggregate(&m5s, 900);
-        let m5_lo = RangeMin::new(m5s.iter().map(|b| b.l).collect());
-        let max_age = (p.zone_age_days * DAY as f64) as i64;
-        let mut tp_list = Vec::new();
-        let tfs: &[(&'static str, &[Bar])] = match p.levels.as_str() {
-            "h4d1" => &[("h4", &h4s), ("d1", &d1s)],
-            "d1" => &[("d1", &d1s)],
-            "none" => &[],
-            _ => &[("h1", &h1s), ("h4", &h4s), ("d1", &d1s)],
-        };
-        for (name, htf) in tfs {
-            taps(htf, name, &m5s, &m5_lo, max_age, p.zone_min_atr, &mut tp_list);
-        }
-        tp_list.sort_by_key(|x| x.t);
-        let tb_secs = if p.trigger_tf == "m15" { 900 } else { 300 };
-        let side = Side {
-            d1: &d1s,
-            m1,
-            h1: &h1s,
-            m5: &m5s,
-            m15: &m15s,
-            tb: if tb_secs == 900 { &m15s } else { &m5s },
-            tb_secs,
-            m5_hi: RangeMin::new(m5s.iter().map(|b| -b.h).collect()),
-            m5_close: RangeMin::new(if p.zone_hold { m5s.iter().map(|b| b.c).collect() } else { Vec::new() }),
-            m5_lo,
-            m15_hi: RangeMin::new(m15s.iter().map(|b| -b.h).collect()),
-            m15_lo: RangeMin::new(m15s.iter().map(|b| b.l).collect()),
-            m15_atr: atr_py(&m15s, 14),
-            m15_sw: swings(&m15s, 2),
-            m5_atr: atr_py(&m5s, 14),
-            h1_highs: swings(&h1s, p.swing_n).0,
-            h1_rmax: RangeMin::new(h1s.iter().map(|b| -b.h).collect()),
-            h1_atr: atr_py(&h1s, 14),
-            d1_vol: vol_ratio(&d1s, 100),
-            taps: tp_list,
-        };
-        side_candidates(&side, p, long, spread, cost, events, &mut cands);
+        with_side(d1, h4, h1, m5, m1, p, long, |side| side_candidates(side, p, long, spread, cost, events, &mut cands));
     }
     // account rules, in time order
     cands.sort_by_key(|c| (c.t_entry, c.t_exit));
@@ -709,6 +717,84 @@ pub fn run(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Param
             i_exit: c.i_exit,
             ev: Some(ev),
         });
+    }
+    out
+}
+
+/// Where the playbook stands at `now` (closed candles only): the current trading window (or the next one), the marked
+/// levels intact at its start, and per side whether yesterday's daily candle gives the bias, the latest HTF FVG tap
+/// since the trading day began and the window's first sweep — the same rules `run` trades on.
+pub fn status(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Params, now: i64) -> serde_json::Value {
+    use serde_json::json;
+    if m5.len() < 100 || h1.len() < 10 || d1.len() < 3 {
+        return serde_json::Value::Null;
+    }
+    let local = (now + ny_offset(now)).div_euclid(DAY);
+    let mut wins = Vec::new();
+    for d in [local - 1, local, local + 1] {
+        let ld = d * DAY;
+        if p.windows != "asian" {
+            wins.push(("ny", true, ld, ny_to_utc(ld + 8 * H + 30 * 60), ny_to_utc(ld + 12 * H)));
+        }
+        if p.windows != "ny" {
+            wins.push(("asian", false, ld, ny_to_utc(ld + 20 * H), ny_to_utc(ld + DAY)));
+        }
+    }
+    wins.sort_by_key(|w| w.3);
+    let Some((name, ny, local_day, ws, we)) = wins.iter().find(|w| w.3 <= now && now < w.4).or_else(|| wins.iter().find(|w| w.3 > now)).copied()
+    else {
+        return serde_json::Value::Null;
+    };
+    let active = ws <= now;
+    let upto = now.min(we);
+    let since = if p.tap_since == "window" { ws } else { day_start(ws) };
+    let mut out = json!({"window": {"name": name, "ws": ws, "we": we, "active": active}, "levels": null});
+    for long in [true, false] {
+        let sg = if long { 1.0 } else { -1.0 };
+        let (side, levels) = with_side(d1, h4, h1, m5, m1, p, long, |s| {
+            let k = index_at(s.d1, ws);
+            if k < 1 {
+                return (serde_json::Value::Null, serde_json::Value::Null);
+            }
+            let k = k as usize;
+            let (c, pc) = (s.d1[k], s.d1[k - 1]);
+            let bias = p.bias == "none" || (c.c > pc.c && (c.c - c.o).abs() >= p.bias_body * (c.h - c.l));
+            let tap = if p.levels == "none" { None } else { s.taps.iter().filter(|x| x.t >= since && x.t < upto).last().copied() };
+            let tap = tap.map(|x| {
+                let (lo, hi) = if long { (x.lo, x.hi) } else { (-x.hi, -x.lo) };
+                json!({"tf": x.tf, "lo": lo, "hi": hi, "t": x.t, "formed": x.formed})
+            });
+            let ws_i = bisect_left_t(s.m5, ws);
+            let lv = (p.sweep_asian || p.sweep_pd || p.sweep_ny || p.sweep_eq).then(|| s.levels(p, local_day, ny, ws, ws_i, k));
+            let mut sweep = serde_json::Value::Null;
+            if active {
+                // the candles the trigger scan reads: the window's 1m for the "auto" trigger, else the trigger timeframe
+                let m1w: Vec<Bar>;
+                let src: &[Bar] = if p.trigger_tf == "auto" && !s.m1.is_empty() {
+                    let w = &s.m1[bisect_left_t(s.m1, ws)..bisect_left_t(s.m1, we)];
+                    m1w = if long { w.to_vec() } else { mirror(w) };
+                    &m1w
+                } else {
+                    &s.tb[bisect_left_t(s.tb, ws)..]
+                };
+                if let Some(sw) = src.iter().take_while(|b| b.e <= upto).find_map(|b| swept_by(b, &lv)) {
+                    let high = sw.high == long; // a mirrored "high" is a real low
+                    sweep = json!({"kind": sw.kind, "side": if high { "high" } else { "low" }, "level": sw.level * sg, "t": sw.t});
+                }
+            }
+            let levels = match (&lv, long) {
+                (Some(l), true) => json!({
+                    "high": l.hmin.is_finite().then(|| json!({"price": l.hmin, "kind": l.hkind})),
+                    "low": l.lmax.is_finite().then(|| json!({"price": l.lmax, "kind": l.lkind})),
+                }),
+                _ => serde_json::Value::Null,
+            };
+            (json!({"bias": bias, "bias_t": c.t, "tap": tap, "sweep": sweep}), levels)
+        });
+        out[if long { "long" } else { "short" }] = side;
+        if long {
+            out["levels"] = levels;
+        }
     }
     out
 }

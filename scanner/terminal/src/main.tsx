@@ -10,4 +10,9 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 
+// installable app + phone notifications (public/sw.js); harmless where unsupported
+if ("serviceWorker" in navigator && location.pathname.startsWith("/app")) {
+  navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).catch(() => {});
+}
+
 

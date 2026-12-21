@@ -1,0 +1,403 @@
+"""Live IFVG engine: the playbook watched on every market, in Rust.
+
+All markets' candles live inside the Rust engine (`nova-bt --serve`, the backtest code itself). The broker's live 1m
+candles stream in (Open API live trend bars); after each closed minute the markets that changed are re-scanned and the
+engine reports where the playbook stands (`ifvg::status`: window, levels, per side bias / HTF FVG tap / sweep) and its
+trades (an entry on the newest candle = "open"). Every new stage becomes one event (alert feed, phone push):
+
+  bias   the trading window opened and yesterday's daily candle gives the bias
+  tap    a 1H/4H/D FVG in the bias direction was tapped since the trading day began
+  sweep  a marked level (Asian / previous day / prior NY session / equal highs-lows) was swept inside the window
+  entry  the inversion trigger fired: a trade (→ TradeDesk signal; placed at once in "auto" mode, else awaiting Approve)
+  exit   the engine's trade reached its target or stop
+
+Parameters = the best tested version (backtest job 6c3a0131f8c3, NAS100 2020→: +0.124 R/trade, PF 1.15); the other
+markets are untested — the automation runs on demo as a forward test.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import sqlite3
+import subprocess
+import threading
+import time
+from contextlib import closing
+from datetime import datetime, timezone
+
+from . import news
+from .backtests import find_engine
+from .config import M4H_SYMBOLS
+
+log = logging.getLogger("ictscan.ifvg")
+
+PARAMS = {"windows": "both", "bias": "daily", "bias_body": 0.3, "levels": "all", "tap_since": "day", "zone_age_days": 20.0,
+          "sweep_asian": True, "sweep_pd": True, "sweep_ny": True, "sweep_eq": True, "sweep_side": "any", "eq_tol_atr": 0.1,
+          "trigger_tf": "auto", "stop": "leg", "min_stop_atr": 0.0, "target": "liquidity", "min_rr": 1.5, "tp_on": "body",
+          "max_trades_day": 2, "max_losses_day": 2, "stop_after_win": True, "news": True, "asian_cost_mult": 2.0, "live": True}
+HISTORY_DAYS = {"d1": 160, "h4": 90, "h1": 48, "m5": 20, "m1": 3}  # loaded at start (the engine keeps about this much)
+REFRESH_DAYS = {"d1": 3, "h4": 2, "h1": 1, "m5": 1}  # re-read from the broker every hour (and after a reconnect)
+STAGES = ("bias", "tap", "sweep", "entry", "exit")
+FRESH_S = 300    # an entry is only acted on this soon after its candle closed (a 5m trigger is seen when its 5m closes)
+EXPIRE_S = 600   # signals awaiting approval expire
+SIDE = {"long": "buy", "short": "sell"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS ifvg_events (id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT, symbol TEXT, stage TEXT, side TEXT,
+    key TEXT UNIQUE, title TEXT, body TEXT, data TEXT, quiet INTEGER DEFAULT 0);
+"""
+
+
+class EngineDown(RuntimeError):
+    pass
+
+
+class Engine:
+    """The Rust daemon: one JSON line in, one out."""
+
+    def __init__(self, path):
+        self.path, self.proc, self.lock = path, None, threading.Lock()
+
+    def start(self):
+        self.proc = subprocess.Popen([self.path, "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+
+    def call(self, obj):
+        with self.lock:
+            if self.proc is None or self.proc.poll() is not None:
+                raise EngineDown("IFVG engine is not running")
+            try:
+                self.proc.stdin.write(json.dumps(obj, separators=(",", ":")) + "\n")
+                self.proc.stdin.flush()
+                line = self.proc.stdout.readline()
+            except (OSError, ValueError) as e:
+                raise EngineDown(str(e)) from e
+            if not line:
+                raise EngineDown("IFVG engine stopped")
+            res = json.loads(line)
+            if res.get("op") == "error":
+                raise RuntimeError(res.get("error"))
+            return res
+
+    def stop(self):
+        if self.proc is not None:
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+
+
+def fmt(x):
+    return f"{x:,.5f}".rstrip("0").rstrip(".") if abs(x) < 10 else f"{x:,.2f}".rstrip("0").rstrip(".")
+
+
+def ny(t):
+    return datetime.fromtimestamp(t, news.NY).strftime("%H:%M")
+
+
+def derive(sym, res, now):
+    """The events (dicts with a unique key) in one market's scan result."""
+    out = []
+    st = res.get("status") or {}
+    w = st.get("window") or {}
+    wname = {"ny": "NY", "asian": "Asian"}.get(w.get("name"), w.get("name"))
+    for side in ("long", "short"):
+        s = st.get(side) or {}
+        if not s.get("bias") or not w:
+            continue
+        k = f"{sym}|{w['ws']}|{side}"
+        if w.get("active"):
+            out.append({"key": f"{k}|bias", "stage": "bias", "side": side, "title": f"{sym} · {wname} window: {side} bias",
+                        "body": f"Yesterday's daily candle favours {side}s; watching for the tap, sweep and inversion until {ny(w['we'])} NY."})
+        tap = s.get("tap")
+        if tap:
+            out.append({"key": f"{k}|tap|{tap['t']}", "stage": "tap", "side": side,
+                        "title": f"{sym} · {tap['tf'].upper()} FVG tapped ({side})",
+                        "body": f"Price reached the {tap['tf'].upper()} FVG {fmt(tap['lo'])}–{fmt(tap['hi'])} at {ny(tap['t'])} NY.",
+                        "data": tap})
+        sw = s.get("sweep")
+        if sw and sw.get("kind"):
+            out.append({"key": f"{k}|sweep", "stage": "sweep", "side": side,
+                        "title": f"{sym} · {sw['kind']} {sw['side']} swept ({side})",
+                        "body": f"{sw['kind'].capitalize()} {sw['side']} {fmt(sw['level'])} taken by the candle closing {ny(sw['t'])} NY — now the inversion trigger.",
+                        "data": sw})
+    for tr in res.get("trades") or []:
+        k = f"{sym}|{tr['dir']}|{tr['t_entry']}"
+        rr = abs(tr["target"] - tr["entry"]) / max(abs(tr["entry"] - tr["stop"]), 1e-12)
+        if tr["outcome"] == "open":
+            if tr["t_entry"] >= now - FRESH_S:
+                out.append({"key": f"{k}|entry", "stage": "entry", "side": tr["dir"],
+                            "title": f"{sym} · IFVG {tr['dir']} entry",
+                            "body": f"{SIDE[tr['dir']].capitalize()} at {fmt(tr['entry'])}, stop {fmt(tr['stop'])}, target {fmt(tr['target'])} ({rr:.1f}R).",
+                            "data": tr})
+        elif tr.get("t_exit") and tr["t_exit"] >= now - FRESH_S:
+            won = tr["outcome"] == "target"
+            out.append({"key": f"{k}|exit", "stage": "exit", "side": tr["dir"],
+                        "title": f"{sym} · IFVG {tr['dir']} {'target hit' if won else 'stopped'} ({tr['r']:+.2f}R)",
+                        "body": f"Entry {fmt(tr['entry'])} at {ny(tr['t_entry'])} NY → {fmt(tr['exit'])}.", "data": tr})
+    return out
+
+
+class LiveIFVG:
+    def __init__(self, db_path, charts, client, desk=None, on_event=None, markets=None, engine_path=None):
+        self.db_path, self.charts, self.client, self.desk = db_path, charts, client, desk
+        self.on_event = on_event or (lambda ev: None)
+        self.markets = list(markets or M4H_SYMBOLS)
+        self.engine_path = engine_path or find_engine()
+        self.engine = None
+        self.q = queue.Queue()
+        self.state = {}        # symbol → latest scan result (+ "t")
+        self.day_open = {}     # symbol → today's daily open (broker daily candle)
+        self.last_close = {}   # symbol → last closed 1m close
+        self.scanned = set()   # markets scanned since start (their first scan only records, it does not alert)
+        self.info = {"status": "starting", "loaded": 0, "markets": len(self.markets), "last_scan": None, "scan_ms": None, "error": None}
+        self.refresh_at, self.connects = {}, None
+        self.executor = queue.Queue()
+        with closing(self._conn()) as c, c:
+            c.executescript(SCHEMA)
+
+    def _conn(self):
+        c = sqlite3.connect(self.db_path, timeout=30)
+        c.row_factory = sqlite3.Row
+        return c
+
+    # --- lifecycle ---
+    def start(self):
+        if not self.engine_path:
+            self.info.update(status="off", error="backtest engine (nova-bt) not installed")
+            log.warning("IFVG live engine off: nova-bt not installed")
+            return
+        threading.Thread(target=self._run, name="ifvg-live", daemon=True).start()
+        threading.Thread(target=self._orders, name="ifvg-orders", daemon=True).start()
+
+    def _run(self):
+        backoff = 5
+        while True:
+            try:
+                self._boot()
+                self._loop()
+            except Exception as e:  # noqa: BLE001 — restart the engine and reload; the status shows the reason
+                log.exception("IFVG live engine failed")
+                self.info.update(status="error", error=str(e)[:200])
+                if self.engine:
+                    self.engine.stop()
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 300)
+
+    def _boot(self):
+        self.info.update(status="loading", loaded=0, error=None)
+        while True:
+            try:
+                self.client.ensure_connected()
+                break
+            except Exception as e:  # noqa: BLE001
+                self.info.update(status="waiting for cTrader", error=str(e)[:200])
+                time.sleep(10)
+        self.engine = Engine(self.engine_path)
+        self.engine.start()
+        self.engine.call({"op": "config", "params": PARAMS, "events": news.events(int(time.time()) - 86400 * 200),
+                          "markets": {s: {"spread": M4H_SYMBOLS[s]["spread"], "cost": M4H_SYMBOLS[s]["cost"]} for s in self.markets
+                                      if s in M4H_SYMBOLS}})
+        if self._on_bar not in self.client.bar_listeners:
+            self.client.watch_m1(self.markets, self._on_bar)
+        self.scanned = set()
+        now = int(time.time())
+        for i, sym in enumerate(self.markets):
+            for tf, days in HISTORY_DAYS.items():
+                self._send_history(sym, tf, now - days * 86400, now)
+            self.info["loaded"] = i + 1
+        self.connects = self.client.connects
+        self.info.update(status="live", error=None)
+        self._scan(self.markets, int(time.time()) // 60 * 60)
+        log.info("IFVG live engine ready: %d markets", len(self.markets))
+
+    def _send_history(self, sym, tf, start, end):
+        rows = []
+        for batch in self.charts.history_batches(sym, tf, start, end):
+            rows += [list(r) for r in batch]
+        if not rows:
+            return
+        self.engine.call({"op": "bars", "symbol": sym, "tf": tf, "rows": rows})
+        if tf == "d1":
+            last = rows[-1]
+            if last[0] + 86400 > time.time():
+                self.day_open[sym] = last[1]
+        if tf == "m1":
+            self.last_close[sym] = rows[-1][4]
+
+    # --- live loop ---
+    def _on_bar(self, sym, bar):
+        """Reader thread of the Open API connection: only queue the closed minute."""
+        self.q.put((sym, bar))
+
+    def _loop(self):
+        refresh_i = 0
+        while True:
+            try:
+                first = self.q.get(timeout=1.0)
+            except queue.Empty:
+                first = None
+            self.client.flush_m1()
+            if first is None:
+                # one market's history re-read per pass, so every market is refreshed about once an hour
+                if self.client.connects != self.connects:
+                    self.connects = self.client.connects
+                    self._backfill()
+                if time.time() >= self.refresh_at.get("next", 0):
+                    sym = self.markets[refresh_i % len(self.markets)]
+                    refresh_i += 1
+                    now = int(time.time())
+                    for tf, days in REFRESH_DAYS.items():
+                        self._send_history(sym, tf, now - days * 86400, now)
+                    self.refresh_at["next"] = time.time() + 3600 / len(self.markets)
+                continue
+            bars = [first]
+            while True:  # every market closing the same minute: one engine round
+                try:
+                    bars.append(self.q.get_nowait())
+                except queue.Empty:
+                    break
+            syms = []
+            for sym, b in bars:
+                self.engine.call({"op": "m1", "symbol": sym, "bar": [b["t"], b["o"], b["h"], b["l"], b["c"], b["v"]]})
+                self.last_close[sym] = b["c"]
+                if sym not in syms:
+                    syms.append(sym)
+            self._scan(syms, max(b["t"] for _, b in bars) + 60)
+
+    def _backfill(self):
+        """After a reconnect: re-read the last hours of every market (minutes may have been missed)."""
+        now = int(time.time())
+        for sym in self.markets:
+            for tf in ("m1", "m5", "h1"):
+                self._send_history(sym, tf, now - 6 * 3600, now)
+        log.info("IFVG live engine: candles re-read after a reconnect")
+
+    def _scan(self, syms, now):
+        res = self.engine.call({"op": "scan", "symbols": syms, "now": now, "since": now - 2 * 86400})
+        self.info.update(last_scan=now, scan_ms=round(res.get("ms", 0), 1))
+        for sym, r in (res.get("markets") or {}).items():
+            r["t"] = now
+            self.state[sym] = r
+            first = sym not in self.scanned
+            self.scanned.add(sym)
+            for ev in derive(sym, r, now):
+                self._event(sym, ev, quiet=first and ev["stage"] != "entry")
+
+    def _event(self, sym, ev, quiet=False):
+        with closing(self._conn()) as c, c:
+            try:
+                eid = c.execute("INSERT INTO ifvg_events (t, symbol, stage, side, key, title, body, data, quiet) VALUES (?,?,?,?,?,?,?,?,?)",
+                                (datetime.now(timezone.utc).isoformat(), sym, ev["stage"], ev["side"], ev["key"], ev["title"], ev["body"],
+                                 json.dumps(ev.get("data")), int(quiet))).lastrowid
+            except sqlite3.IntegrityError:
+                return None
+        ev = {**ev, "id": eid, "symbol": sym}
+        if not quiet:
+            try:
+                self.on_event(ev)
+            except Exception:  # noqa: BLE001
+                log.exception("IFVG event handler failed")
+        if ev["stage"] == "entry" and self.desk is not None and (mode := self.desk.settings()["signals"]) != "off":
+            tr = ev["data"]
+            sig = {"id": f"ifvg:{sym}:{tr['dir']}:{tr['t_entry']}", "strategy": "ifvg", "symbol": sym, "dir": tr["dir"],
+                   "t_entry": tr["t_entry"], "entry": tr["entry"], "stop": tr["stop"], "target": tr["target"],
+                   "expires_at": tr["t_entry"] + EXPIRE_S, "data": tr.get("ev")}
+            if self.desk.add_signal(sig) and mode == "auto":
+                self.executor.put(sig["id"])
+        return eid
+
+    def _orders(self):
+        """Auto mode: places new signals one at a time, off the scan thread (an order can take seconds)."""
+        while True:
+            sid = self.executor.get()
+            try:
+                res = self.desk.approve(None, sid)
+                self.desk.notify(f"Auto-placed {sid.split(':')[1]} {res.get('side')} {res.get('lots')} lots ({res.get('status')})", sid.split(":")[1])
+            except Exception as e:  # noqa: BLE001 — the desk already logged the refusal
+                self.desk.notify(f"Signal not placed ({sid.split(':')[1]}): {e}", sid.split(":")[1])
+
+    # --- reads ---
+    def events(self, after_id=0, limit=60, symbol=None):
+        q = "SELECT id, t, symbol, stage, side, title, body, data FROM ifvg_events WHERE id>? AND quiet=0"
+        args = [after_id]
+        if symbol:
+            q += " AND symbol=?"
+            args.append(symbol)
+        with closing(self._conn()) as c:
+            rows = [dict(r) for r in c.execute(q + " ORDER BY id DESC LIMIT ?", (*args, limit))]
+        for r in rows:
+            r["data"] = json.loads(r["data"]) if r["data"] else None
+        return rows
+
+    def analysis(self, sym):
+        """The terminal's setup card for one market: the playbook's four steps now (same shape as before)."""
+        r = self.state.get(sym)
+        st = (r or {}).get("status") or {}
+        w = st.get("window") or {}
+        items = []
+
+        def add(id_, label, status, detail, hl=None, tf=None):
+            items.append({"id": id_, "label": label, "status": status, "detail": detail, "highlight": hl, "tf": tf})
+
+        if not r:
+            note = "The live IFVG engine is loading this market." if self.info["status"] in ("starting", "loading") else "No data for this market yet."
+            return {"symbol": sym, "bias": None, "score": None, "checklist": [], "as_of": None, "note": note}
+        wname = {"ny": "NY", "asian": "Asian"}.get(w.get("name"), "")
+        when = f"{wname} window {ny(w['ws'])}–{ny(w['we'])} NY" + (" (open now)" if w.get("active") else " (next)") if w else "—"
+        side = next((s for s in ("long", "short") if (st.get(s) or {}).get("bias")), None)
+        s = st.get(side) or {} if side else {}
+        add("bias", "Daily bias", "pass" if side else "fail",
+            f"Yesterday's daily candle gives a {side} bias · {when}" if side else f"No qualifying daily candle (indecision) · {when}", tf="d1")
+        tap = s.get("tap") if side else None
+        zone_dir = "bullish" if side == "long" else "bearish"
+        add("tap", "HTF FVG tapped", "pass" if tap else "fail",
+            f"{tap['tf'].upper()} {zone_dir} FVG {fmt(tap['lo'])}–{fmt(tap['hi'])} tapped at {ny(tap['t'])} NY" if tap
+            else "No 1H/4H/D FVG in the bias direction tapped since 17:00 NY",
+            {"type": "zone", "low": tap["lo"], "high": tap["hi"], "dir": zone_dir, "label": f"{tap['tf'].upper()} FVG"} if tap else None,
+            tap["tf"] if tap else None)
+        sw = s.get("sweep") if side else None
+        lv = st.get("levels") or {}
+        if sw and sw.get("kind"):
+            add("sweep", "Liquidity swept in the window", "pass", f"{sw['kind'].capitalize()} {sw['side']} {fmt(sw['level'])} swept ({ny(sw['t'])} NY)",
+                {"type": "level", "price": sw["level"], "label": f"{sw['kind']} {sw['side']}"}, "m5")
+        else:
+            hi, lo = lv.get("high"), lv.get("low")
+            marks = " · ".join(f"{x['kind']} {k} {fmt(x['price'])}" for k, x in (("high", hi), ("low", lo)) if x)
+            add("sweep", "Liquidity swept in the window", "fail" if w.get("active") else "info",
+                ("Waiting for a sweep of " if w.get("active") else "Marked levels: ") + (marks or "no marked level"),
+                {"type": "range", "low": lo["price"], "high": hi["price"], "label": "Marked levels"} if hi and lo else None, "m5")
+        tr = next((t for t in r.get("trades") or [] if t["outcome"] == "open"), None)
+        add("trigger", "Inversion entry (1–5m)", "pass" if tr else "fail",
+            f"{tr['dir']} entry {fmt(tr['entry'])}, stop {fmt(tr['stop'])}, target {fmt(tr['target'])}" if tr
+            else "Waiting for the inversion of the down/up leg's FVG after the sweep",
+            {"type": "position", "entry": tr["entry"], "stop": tr["stop"], "target": tr["target"], "dir": tr["dir"]} if tr else None, "m1")
+        scored = [i for i in items if i["status"] in ("pass", "fail")]
+        score = round(100 * sum(i["status"] == "pass" for i in scored) / len(scored)) if scored else None
+        return {"symbol": sym, "bias": {"long": "bullish", "short": "bearish"}.get(side), "score": score, "checklist": items,
+                "as_of": datetime.fromtimestamp(r["t"], timezone.utc).isoformat(),
+                "note": "IFVG playbook, live from the Rust engine (bias → HTF FVG tap → sweep → inversion)."}
+
+    def board(self):
+        """Every market's playbook stage now (for the scanner card): furthest stage reached per market."""
+        rank = {"none": 0, "bias": 1, "tap": 2, "sweep": 3, "entry": 4}
+        out = []
+        for sym in self.markets:
+            r = self.state.get(sym)
+            if not r:
+                continue
+            st = r.get("status") or {}
+            w = st.get("window") or {}
+            best = {"stage": "none", "side": None}
+            for side in ("long", "short"):
+                s = st.get(side) or {}
+                if not s.get("bias"):
+                    continue
+                stage = "sweep" if s.get("sweep") and s["sweep"].get("kind") and w.get("active") else "tap" if s.get("tap") else "bias"
+                if rank[stage] > rank[best["stage"]]:
+                    best = {"stage": stage, "side": side}
+            if any(t["outcome"] == "open" for t in r.get("trades") or []):
+                tr = next(t for t in r["trades"] if t["outcome"] == "open")
+                best = {"stage": "entry", "side": tr["dir"]}
+            out.append({"symbol": sym, **best, "window": w.get("name"), "active": bool(w.get("active")), "t": r["t"]})
+        return sorted(out, key=lambda x: (-rank[x["stage"]], x["symbol"]))

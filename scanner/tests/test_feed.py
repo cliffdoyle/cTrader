@@ -106,7 +106,7 @@ class FeedEndpointTests(unittest.TestCase):
             self.assertEqual(sorted(s["symbol"] for s in body["history"]), ["NAS100", "US30"])
             self.assertEqual((body["record"]["trades"], body["record"]["wins"], body["record"]["total_r"]), (2, 1, 19.5))
             self.assertEqual(body["by_symbol"]["NAS100"]["total_r"], 20.5)
-            self.assertEqual(asgi(appmod.create_app(st), "GET", "/swing")["status"], 200)
+            self.assertEqual(asgi(appmod.create_app(st), "GET", "/swing")["status"], 307)  # the old page now opens the terminal
 
 
 if __name__ == "__main__":
