@@ -91,6 +91,41 @@ class CandleAlignmentTests(unittest.TestCase):
                 self.assertEqual(got[-2]["t"], want["t"] - TF_SEC[tf], tf)  # the closed candle before it, from the broker
             self.assertIsNone(charts.forming("EURCAD", "h4", now + 4 * 86400))  # nothing traded in that candle
 
+    def test_an_interrupted_history_download_leaves_no_hole_and_resumes(self):
+        """Older history is fetched newest first: a download cut off half way (restart, lost connection) still joins the
+        cached candles, and the next backtest fetches only what is missing."""
+        from ictscan.chartdata import ChartData
+        t_end = 1797292800  # 2026-12-15
+        hours = list(range(t_end - 200_000 * 3600, t_end, 3600))  # 10 chunks of 20,000 1H candles
+        calls, fail = [], [False]
+
+        class Client:
+            def ensure_connected(self):
+                pass
+
+            def trendbars(self, sym, tf, start, end):
+                a, b = int(start.timestamp()), int(end.timestamp())
+                if fail[0] and len(calls) == 3:
+                    raise ConnectionError("broker gone")
+                calls.append((a, b))
+                return [{"timestamp": datetime.fromtimestamp(t, timezone.utc).isoformat(), "open": 1, "high": 1, "low": 1,
+                         "close": 1, "volume": 1} for t in hours if a <= t <= b]
+
+        with tempfile.TemporaryDirectory() as d:
+            charts = ChartData(Path(d) / "chart.db", store=None, client=Client())
+            list(charts.history_batches("EURUSD", "h1", t_end - 10 * 3600, t_end))  # the recent candles are cached
+            calls.clear()
+            fail[0] = True
+            with self.assertRaises(ConnectionError):
+                list(charts.history_batches("EURUSD", "h1", hours[0], t_end))
+            got = [r[0] for b in charts.history_batches("EURUSD", "h1", hours[-1] - 30_000 * 3600, t_end) for r in b]
+            self.assertEqual(got, hours[-30_000 - 1:])  # contiguous: no hole between what was saved and the cache
+            fail[0] = False
+            calls.clear()
+            rows = [r[0] for b in charts.history_batches("EURUSD", "h1", hours[0], t_end) for r in b]
+            self.assertEqual(rows, hours)
+            self.assertLess(calls[0][1], t_end - 40_000 * 3600)  # resumed below what the cut-off run saved
+
 
 class AlertAndBacktestTests(unittest.TestCase):
     def test_alert_conditions(self):

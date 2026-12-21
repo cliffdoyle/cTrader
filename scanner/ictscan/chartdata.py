@@ -218,8 +218,10 @@ class ChartData:
                 if lo is None:
                     self._fetch_range(sym, tf, start, end)
                 else:
+                    # older history is fetched newest first: if a fetch is cut off (restart, lost connection) what was
+                    # saved still joins the cached range, so the cache never has a hole and the next run resumes
                     if start < lo and not (edge and lo <= edge[0]):
-                        if not self._fetch_range(sym, tf, start, lo - 1):
+                        if not self._fetch_range(sym, tf, start, lo - 1, newest_first=True):
                             with closing(self._conn()) as c, c:
                                 c.execute("INSERT OR REPLACE INTO edges VALUES (?,?,?)", (sym, tf, lo))
                     if end > hi + TF_SEC[tf]:
@@ -240,13 +242,11 @@ class ChartData:
                     yield rows[i:i + size]
                 return
 
-    def _fetch_range(self, sym, tf, a, b):
+    def _fetch_range(self, sym, tf, a, b, newest_first=False):
         """Fetch [a, b] in chunks of about 20,000 candles so a multi-year request never holds them all in memory."""
-        step, total, t = 20000 * TF_SEC[tf], 0, a
-        while t <= b:
-            total += self._fetch(sym, tf, t, min(b, t + step - 1))
-            t += step
-        return total
+        step = 20000 * TF_SEC[tf]
+        chunks = [(t, min(b, t + step - 1)) for t in range(a, b + 1, step)]
+        return sum(self._fetch(sym, tf, x, y) for x, y in (reversed(chunks) if newest_first else chunks))
 
     # --- scanner store fallback ---
     def _from_store(self, sym, tf, n, before, store=None):
