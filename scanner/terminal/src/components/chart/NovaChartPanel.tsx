@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CalendarSearch, Camera, ClipboardCopy, Layers as LayersIcon, Loader2, Maximize2, Minimize2, Sparkles } from "lucide-react";
+import { CalendarSearch, Camera, ClipboardCopy, Layers as LayersIcon, Loader2, Maximize2, Minimize2, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "../../api";
 import type { Bar, Highlight, PriceAlert, Quote, SymbolInfo, TF } from "../../types";
 import { TF_SEC, ZONES, fmtPrice, nyLocalToUnix, zoneSteps, zoneTag } from "../../lib/time";
@@ -133,8 +133,14 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
   const frame = useRef(0);
   const layersDirty = useRef(true);
   const mouse = useRef<{ x: number; y: number } | null>(null);
-  const drag = useRef<{ kind: "plot" | "price" | "time" | "split" | "draw"; x: number; y: number; pane?: number; h?: number;
-    vy?: number; free?: boolean } | null>(null);
+  const drag = useRef<{ kind: "plot" | "price" | "time" | "split" | "draw" | "zoom"; x: number; y: number; pane?: number; h?: number;
+    vy?: number; free?: boolean; x0?: number; y0?: number } | null>(null);
+  // TradingView's zoom-in tool: drag a box to magnify it; "zoom out" steps back through the views it replaced
+  const [zoomTool, setZoomTool] = useState(false);
+  const zoomToolRef = useRef(false);
+  zoomToolRef.current = zoomTool;
+  const zoomHist = useRef<number[][]>([]);
+  const [canZoomOut, setCanZoomOut] = useState(false);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<number | null>(null);
   const [ready, setReady] = useState(false);
@@ -248,6 +254,19 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.setTransform(c.width / Math.max(1, c.clientWidth), 0, 0, c.height / Math.max(1, c.clientHeight), 0, 0);
+    const zd = drag.current;
+    if (zd?.kind === "zoom") {
+      // the box being dragged by the zoom-in tool
+      const [x, y, w, h] = [Math.min(zd.x0!, zd.x), Math.min(zd.y0!, zd.y), Math.abs(zd.x - zd.x0!), Math.abs(zd.y - zd.y0!)];
+      ctx.fillStyle = "rgba(41, 98, 255, 0.10)";
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = "rgba(41, 98, 255, 0.85)";
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w), Math.round(h));
+      ctx.setLineDash([]);
+      return;
+    }
     const m = mouse.current;
     if (!m || (drag.current && drag.current.kind !== "plot")) return;
     const info = ch.info(m.x, m.y, state.current.view.magnet);
@@ -379,6 +398,8 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
     if (!ready || !ch) return;
     let cancelled = false;
     olderRef.current = { done: false };
+    zoomHist.current = [];
+    setCanZoomOut(false);
     setLoading(true);
     setError(null);
     api.get<{ bars: Bar[] }>(`/bars/${sym.symbol}/${tf}?n=${PAGE}`)
@@ -584,6 +605,10 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
       return;
     }
     const z = zoneAt(p.x, p.y);
+    if (zoomToolRef.current && z.kind === "plot" && z.main) {
+      drag.current = { kind: "zoom", x: p.x, y: p.y, x0: p.x, y0: p.y };
+      return;
+    }
     if (z.kind === "plot" && z.main && ctl.down(p.x, p.y, mods(e))) {
       drag.current = { kind: "draw", x: p.x, y: p.y };
       return;
@@ -606,6 +631,11 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
       return schedule();
     }
     const d = drag.current;
+    if (d?.kind === "zoom") {
+      d.x = p.x;
+      d.y = p.y;
+      return drawOverlay();
+    }
     if (d?.kind === "draw" || (!d && ctl.draft)) {
       ctl.move(p.x, p.y, mods(e));
       return drawOverlay();
@@ -613,7 +643,7 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
     if (!d) {
       const z = zoneAt(p.x, p.y);
       let cur = cursorFor(z.kind);
-      if (z.kind === "plot" && z.main) cur = ctl.tool !== "cursor" ? "crosshair" : ctl.hoverAt(p.x, p.y) ?? cur;
+      if (z.kind === "plot" && z.main) cur = zoomToolRef.current ? "zoom-in" : ctl.tool !== "cursor" ? "crosshair" : ctl.hoverAt(p.x, p.y) ?? cur;
       else ctl.clearHover();
       boxRef.current!.style.cursor = cur;
       return drawOverlay();
@@ -646,6 +676,16 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
     if (pointers.current.size < 2) pinch.current = null;
     const d = drag.current;
     drag.current = null;
+    if (d?.kind === "zoom" && e.type !== "pointercancel") {
+      const ch = chartRef.current;
+      const before = ch?.viewState();
+      if (ch && before && ch.zoomBox(d.x0!, d.y0!, d.x, d.y)) {
+        zoomHist.current.push(before);
+        setCanZoomOut(true);
+        setZoomTool(false); // one box per click, like TradingView
+      }
+      schedule();
+    }
     if (d?.kind === "draw") {
       const p = pos(e);
       ctl.up(p.x, p.y);
@@ -696,6 +736,15 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
     return () => el.removeEventListener("wheel", onWheel);
   }, [schedule]);
 
+  const zoomOut = () => {
+    const ch = chartRef.current;
+    if (!ch) return;
+    const v = zoomHist.current.pop();
+    if (v) ch.setViewState(v);
+    else ch.resetView();
+    setCanZoomOut(zoomHist.current.length > 0);
+    schedule();
+  };
   const onKey = (e: React.KeyboardEvent) => {
     const ch = chartRef.current;
     if (!ch) return;
@@ -704,7 +753,14 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
     else if (e.key === "ArrowRight") ch.pan(-60);
     else if (e.key === "+" || e.key === "=" || e.key === "ArrowUp") ch.zoom(1.15, w);
     else if (e.key === "-" || e.key === "ArrowDown") ch.zoom(1 / 1.15, w);
-    else if (e.key === "Home" || (e.altKey && e.key.toLowerCase() === "r")) {
+    else if (e.key.toLowerCase() === "z" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.shiftKey) return zoomOut();
+      setZoomTool((v) => !v);
+    } else if (e.key === "Escape" && (zoomToolRef.current || drag.current?.kind === "zoom")) {
+      if (drag.current?.kind === "zoom") drag.current = null;
+      setZoomTool(false);
+      drawOverlay();
+    } else if (e.key === "Home" || (e.altKey && e.key.toLowerCase() === "r")) {
       ch.resetView();
     } else return;
     e.preventDefault();
@@ -810,6 +866,10 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
             </div>
           )}
         </div>
+        <div className="tf-pill zoom-pill">
+          <button className={zoomTool ? "on" : ""} title="Zoom in: drag a box over the area to magnify (Z)" onClick={() => setZoomTool((v) => !v)}><ZoomIn size={14} /></button>
+          <button disabled={!canZoomOut} title="Zoom out: back to the previous view (Shift+Z)" onClick={zoomOut}><ZoomOut size={14} /></button>
+        </div>
         <div className="tf-pill scale-pill">
           <button className={auto ? "on" : ""} title="Auto-fit the price scale (double-click the price axis)" onClick={() => { chartRef.current?.resetScale(); schedule(); }}>Auto</button>
           <button className={view.mode === 1 ? "on" : ""} title="Logarithmic scale" onClick={() => setView({ ...view, mode: view.mode === 1 ? 0 : 1 })}>Log</button>
@@ -913,7 +973,8 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
         }} />}
         {tree && !editId && <ObjectTree ctl={ctl} items={items} sel={sel} digits={sym.digits} onClose={() => setTree(false)} onEdit={setEditId} />}
         {editId && <DrawingSettings key={editId} ctl={ctl} id={editId} digits={sym.digits} left={dlgLeft} tf={tf} onClose={() => setEditId(null)} />}
-        {toolHint(tool) && <div className="draw-hint">{toolHint(tool)}</div>}
+        {zoomTool ? <div className="draw-hint">Drag a box over the area to zoom in · Esc to cancel</div>
+          : toolHint(tool) && <div className="draw-hint">{toolHint(tool)}</div>}
         {error && <div className="chart-msg">{error}</div>}
         {toast && <div className="chart-toast">{toast}</div>}
         <div className="chart-el nova-el" ref={boxRef} tabIndex={0} onKeyDown={onKey}

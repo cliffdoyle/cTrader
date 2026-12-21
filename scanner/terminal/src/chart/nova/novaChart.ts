@@ -31,6 +31,9 @@ type Exports = {
   nc_stretch_price(c: number, dy: number): void;
   nc_pan_price(c: number, dy: number): void;
   nc_drag_price(c: number, dy: number): void;
+  nc_zoom_box(c: number, x0: number, y0: number, x1: number, y1: number): number;
+  nc_view_get(c: number, out: number): void;
+  nc_view_set(c: number, spacing: number, offset: number, lo: number, hi: number, auto: number): void;
   nc_reset_scale(c: number): void;
   nc_reset_view(c: number): void;
   nc_auto_scale(c: number): number;
@@ -267,6 +270,21 @@ export class NovaChart {
   /** Free vertical drag (cTrader): switches auto-scale off and moves the price range. */
   dragPrice(dy: number) {
     this.x.nc_drag_price(this.c, dy);
+  }
+  /** Zoom into a CSS box of the main chart (TradingView's zoom-in tool); false if the box is too small. */
+  zoomBox(x0: number, y0: number, x1: number, y1: number): boolean {
+    return this.x.nc_zoom_box(this.c, x0, y0, x1, y1) === 1;
+  }
+  /** The view (spacing, right offset, price range, auto-scale) — for stepping back with "zoom out". */
+  viewState(): number[] {
+    const p = this.x.nc_alloc(40);
+    this.x.nc_view_get(this.c, p);
+    const v = Array.from(new Float64Array(this.x.memory.buffer, p, 5));
+    this.x.nc_dealloc(p, 40);
+    return v;
+  }
+  setViewState(v: number[]) {
+    this.x.nc_view_set(this.c, v[0], v[1], v[2], v[3], v[4]);
   }
   resetScale() {
     this.x.nc_reset_scale(this.c);

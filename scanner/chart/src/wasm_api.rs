@@ -109,8 +109,7 @@ pub unsafe extern "C" fn nc_set_style(c: *mut Chart, style: u32) {
 /// mode 0 normal · 1 log · 2 percent
 #[no_mangle]
 pub unsafe extern "C" fn nc_set_scale(c: *mut Chart, mode: u32, inverted: u32) {
-    (*c).mode = ScaleMode::from_u32(mode);
-    (*c).inverted = inverted != 0;
+    (*c).set_scale(ScaleMode::from_u32(mode), inverted != 0);
 }
 
 #[no_mangle]
@@ -152,6 +151,23 @@ pub unsafe extern "C" fn nc_pan_price(c: *mut Chart, dy: f32) {
 #[no_mangle]
 pub unsafe extern "C" fn nc_drag_price(c: *mut Chart, dy: f32) {
     (*c).drag_price(dy);
+}
+
+/// Zoom into a CSS box of the main chart; 1 = zoomed, 0 = box too small.
+#[no_mangle]
+pub unsafe extern "C" fn nc_zoom_box(c: *mut Chart, x0: f32, y0: f32, x1: f32, y1: f32) -> u32 {
+    (*c).zoom_box(x0, y0, x1, y1) as u32
+}
+
+/// The view as 5 f64 (spacing, right offset, lo, hi, auto) written to `out`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_view_get(c: *mut Chart, out: *mut f64) {
+    std::slice::from_raw_parts_mut(out, 5).copy_from_slice(&(*c).view_state());
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_view_set(c: *mut Chart, spacing: f64, offset: f64, lo: f64, hi: f64, auto: f64) {
+    (*c).set_view_state([spacing, offset, lo, hi, auto]);
 }
 
 #[no_mangle]

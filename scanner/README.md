@@ -221,7 +221,11 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   timeframe candles since it opened, d1/h4 ← h1 ← m1, plus the broker's live minute) — it opens where it really opened
   instead of at the first tick the page saw. Countdown to the candle's close under the last-price tag; time-zone picker
   in the corner (`nova.tz`: Exchange = New York or a city zone; only the clock changes, the trading day stays 17:00 →
-  17:00 New York; offsets come from the browser's `Intl` as steps for the Rust renderer). PNG download
+  17:00 New York; offsets come from the browser's `Intl` as steps for the Rust renderer). Dragging the chart up / down
+  (> 10 px) turns Auto scale off like cTrader. Candle colours: presets or custom pickers in the Candles menu
+  (`view.colors`). Zoom-in box like TradingView (magnifier button or Z): drag a box and it fills the chart (time and
+  price, Auto off, up to ~250 px per candle); zoom out (button or Shift+Z) steps back through the history, Esc
+  cancels. PNG download
   and copy-to-clipboard with the legend drawn in; full screen. Settings in `localStorage` (`nova.view`, `nova.ind`).
   Panes never take more than half the chart height; on screens ≤ 900 px the chart keeps at least 360 px.
 - **Phase 2 — drawing tools on Nova (2026-12-20).** Trend line, ray, extended line, arrow, horizontal line / ray,

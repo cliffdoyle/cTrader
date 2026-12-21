@@ -77,7 +77,8 @@ pub const AXIS_W: f32 = 72.0;
 pub const AXIS_H: f32 = 28.0;
 const FONT: f32 = 11.5;
 const MIN_SPACING: f32 = 0.5;
-const MAX_SPACING: f32 = 80.0;
+/// Up to ~5 candles across a typical chart (TradingView lets you magnify that far).
+const MAX_SPACING: f32 = 250.0;
 /// Share of the height the panes under the chart may take together.
 const PANES_MAX: f32 = 0.5;
 
@@ -363,10 +364,28 @@ impl Chart {
         }
     }
 
+    /// Percent mode measures from the close of the first visible bar.
+    fn sync_pct_base(&mut self) {
+        if !self.bars.is_empty() {
+            let first = (self.index_at(0.0).ceil().max(0.0) as usize).min(self.bars.len() - 1);
+            self.pct_base = self.bar_at(first).c.max(1e-12);
+        }
+    }
+
+    /// Change the scale mode; a manual price range keeps showing the same prices.
+    pub fn set_scale(&mut self, mode: ScaleMode, inverted: bool) {
+        let (pa, pb) = (self.untr(self.lo), self.untr(self.hi));
+        self.mode = mode;
+        self.inverted = inverted;
+        if !self.auto_scale && pa.is_finite() && pb.is_finite() {
+            self.sync_pct_base();
+            (self.lo, self.hi) = (self.tr(pa), self.tr(pb));
+        }
+    }
+
     fn autoscale(&mut self) {
         let Some((a, b)) = self.visible() else { return };
-        let first = (self.index_at(0.0).ceil().max(0.0) as usize).min(self.bars.len() - 1);
-        self.pct_base = self.bar_at(first).c.max(1e-12);
+        self.sync_pct_base();
         if !self.auto_scale {
             return;
         }
@@ -531,6 +550,53 @@ impl Chart {
         let n = self.bars.len() as f64;
         self.right_offset = ((self.plot_w() - self.spacing / 2.0 - x) / self.spacing) - (n - 1.0 - i) as f32;
         self.clamp_offset();
+    }
+
+    /// Zoom into the CSS box (x0, y0)–(x1, y1) of the main chart (TradingView's zoom-in tool): its time span fills the
+    /// width and its price span the height (manual scale from then on). Returns false for a box too small to use.
+    pub fn zoom_box(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+        let (xa, xb, ya, yb) = (x0.min(x1), x0.max(x1), y0.min(y1).max(0.0), y0.max(y1).min(self.plot_h()));
+        if self.bars.is_empty() || xb - xa < 6.0 || yb - ya < 6.0 {
+            return false;
+        }
+        // prices at the box's top and bottom, read before the time zoom moves the percent base
+        let ph = self.plot_h() as f64;
+        let p_at = |y: f32| {
+            let f = if self.inverted { y as f64 / ph } else { (ph - y as f64) / ph };
+            self.untr(self.lo + f * (self.hi - self.lo))
+        };
+        let (pa, pb) = (p_at(ya), p_at(yb));
+        let (la, lb) = (self.index_at(xa), self.index_at(xb));
+        let pw = self.plot_w();
+        self.spacing = (pw / (lb - la).max(1e-3) as f32).clamp(MIN_SPACING, MAX_SPACING);
+        let mid = (la + lb) / 2.0;
+        let n = self.bars.len() as f64;
+        self.right_offset = (pw / 2.0 - self.spacing / 2.0) / self.spacing - (n - 1.0 - mid) as f32;
+        self.clamp_offset();
+        self.auto_scale = false;
+        self.sync_pct_base();
+        let (sa, sb) = (self.tr(pa), self.tr(pb));
+        (self.lo, self.hi) = (sa.min(sb), sa.max(sb));
+        true
+    }
+
+    /// The view (bar spacing, right offset, price range as prices, auto-scale) — kept by the terminal so "zoom out"
+    /// can step back, even across a Log / % switch.
+    pub fn view_state(&self) -> [f64; 5] {
+        let (pa, pb) = (self.untr(self.lo), self.untr(self.hi));
+        [self.spacing as f64, self.right_offset as f64, pa, pb, if self.auto_scale { 1.0 } else { 0.0 }]
+    }
+
+    pub fn set_view_state(&mut self, v: [f64; 5]) {
+        self.spacing = (v[0] as f32).clamp(MIN_SPACING, MAX_SPACING);
+        self.right_offset = v[1] as f32;
+        self.clamp_offset();
+        self.auto_scale = v[4] != 0.0;
+        if v[2].is_finite() && v[3].is_finite() {
+            self.sync_pct_base();
+            let (sa, sb) = (self.tr(v[2]), self.tr(v[3]));
+            (self.lo, self.hi) = (sa.min(sb), sa.max(sb));
+        }
     }
 
     /// Show bars with open time in [from, to] across the plot, with `margin` empty bars on the right.
@@ -1338,6 +1404,45 @@ mod tests {
         assert_eq!(c.rank(i + 12), 3); // 18:00 NY: a new hour
         assert_eq!(c.rank(i + 6), 2); // 17:30 NY: a half hour
         assert_eq!(c.time_label(i + 12, 3), "18:00");
+    }
+
+    #[test]
+    fn zoom_box_fills_the_chart_with_the_box_and_the_view_can_be_restored() {
+        let mut c = Chart::new(1200.0, 600.0, 1.0);
+        c.set_bars(walk(1000, 300), 300);
+        c.render();
+        let before = c.view_state();
+        let (x0, x1, y0, y1) = (400.0, 600.0, 200.0, 300.0);
+        let (la, lb, pa, pb) = (c.index_at(x0), c.index_at(x1), c.price_at(y0), c.price_at(y1));
+        assert!(c.zoom_box(x0, y0, x1, y1));
+        assert!(!c.auto_scale);
+        // the box's bars now span the plot width and its prices the plot height
+        assert!((c.index_at(0.0) - la).abs() < 1.0 && (c.index_at(c.plot_w()) - lb).abs() < 1.0);
+        assert!((c.price_at(0.0) - pa).abs() < 1e-6 && (c.price_at(c.plot_h()) - pb).abs() < 1e-6);
+        assert!(!c.zoom_box(10.0, 10.0, 12.0, 300.0)); // a click, not a box
+        c.set_view_state(before);
+        let after = c.view_state();
+        assert!(before.iter().zip(after).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+
+    #[test]
+    fn zoom_box_keeps_its_prices_in_percent_mode_and_across_a_scale_switch() {
+        let mut c = Chart::new(1200.0, 600.0, 1.0);
+        c.set_bars(walk(1000, 300), 300);
+        c.set_scale(ScaleMode::Percent, false);
+        c.render();
+        let (pa, pb) = (c.price_at(200.0), c.price_at(300.0));
+        assert!(c.zoom_box(700.0, 200.0, 900.0, 300.0));
+        c.render(); // re-bases percent on the new first bar
+        assert!((c.price_at(0.0) - pa).abs() < 1e-6 && (c.price_at(c.plot_h()) - pb).abs() < 1e-6);
+        let zoomed = c.view_state();
+        c.set_scale(ScaleMode::Log, false);
+        c.render();
+        assert!((c.price_at(0.0) - pa).abs() < 1e-6 && (c.price_at(c.plot_h()) - pb).abs() < 1e-6);
+        c.set_scale(ScaleMode::Normal, false);
+        c.set_view_state(zoomed);
+        c.render();
+        assert!((c.price_at(0.0) - pa).abs() < 1e-6 && (c.price_at(c.plot_h()) - pb).abs() < 1e-6);
     }
 
     #[test]
