@@ -146,6 +146,48 @@ class AlertAndBacktestTests(unittest.TestCase):
             self.assertEqual((t["entry"], t["exit"], t["outcome"]), (10.0, 16.0, "target"))
             self.assertAlmostEqual(t["r"], (6 - 0.00017) / (2 + 0.00002), places=9)  # stop = range low − spread; minus round-trip cost
 
+    def test_engine_failing_on_an_early_market_reports_its_own_error(self):
+        """The engine runs each market as it reads it: if it dies on one, the next write breaks — the job must show the
+        engine's message, not "Broken pipe"."""
+        from ictscan.accounts import Accounts
+        from ictscan import backtests
+
+        class Proc:
+            returncode = None
+
+            def __init__(self, *a, **k):
+                self.writes = 0
+                self.stdin = mock.Mock(write=self.write)
+
+            def write(self, b):
+                self.writes += 1
+                if self.writes > 6:  # head + the first market written, then the engine is gone
+                    self.returncode = 101
+                    raise BrokenPipeError(32, "Broken pipe")
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def kill(self):
+                pass
+
+            def communicate(self, timeout=None):
+                return b"", b"thread 'main' panicked at src/ifvg.rs:1: index out of bounds"
+
+        rows = [(1767225600 + i * 3600, 1.1, 1.2, 1.0, 1.1, 1.0) for i in range(10)]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(backtests, "find_engine", return_value="nova-bt"), \
+                mock.patch.object(backtests.subprocess, "Popen", Proc):
+            acc = Accounts(Path(d) / "p.db")
+            bid = backtests.Backtests(acc, mock.Mock(history_batches=lambda *a: iter([rows]))).submit(
+                1, {"symbols": ["EURUSD", "GBPUSD", "USDJPY"], "tf": "h1", "start": "2026-01-01", "end": "2026-01-02", "mc_runs": 0})
+            for _ in range(100):
+                job = acc.backtest(bid)
+                if job["status"] in ("done", "error"):
+                    break
+                time.sleep(0.05)
+        self.assertEqual(job["status"], "error")
+        self.assertIn("engine error: thread 'main' panicked", job["message"])
+
     def test_strategy_lab_measures_trades_and_keeps_the_lock_year_out(self):
         from ictscan.lab import Lab
         t0 = 1609459200  # 2021-01-01

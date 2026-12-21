@@ -22,7 +22,7 @@ from .config import M4H_SYMBOLS
 log = logging.getLogger("ictscan.backtests")
 
 TFS = ("m5", "m15", "m30", "h1", "h4", "d1")
-MAX_CANDLES = 2_500_000  # whole request; candles are streamed in batches and the engine keeps ≈ 60–110 B each (container: 640 MB)
+MAX_MARKET_CANDLES = 2_500_000  # per market: the engine runs one market at a time and frees it (≈ 100 B a candle; container 640 MB)
 IFVG_M1_LOOKBACK_MIN = 180  # 1m candles sent for the "auto" trigger: each window plus this much before it (= ifvg leg_hours)
 STRATEGIES = {
     "fib75": {
@@ -456,6 +456,7 @@ class Backtests:
                 w = proc.stdin.write
                 w((b"," if k else b"") + json.dumps({"symbol": sym, "spread": cfg["spread"], "cost": cfg["cost"]})[:-1].encode())
                 w(b',"tfs":{' if "tfs" in spec else f',"tf":"{fill_tf}","bars":'.encode())
+                market = 0
                 for n, (tf, warm) in enumerate(tfs.items()):
                     self.accounts.update_backtest(bid, status="loading", progress=k / len(syms) * 0.8,
                                                   message=f"Loading {sym} {tf.upper()} history ({k + 1}/{len(syms)})")
@@ -470,13 +471,14 @@ class Backtests:
                                 continue
                         w((b"," if count else b"") + json.dumps(batch, separators=(",", ":"))[1:-1].encode())
                         count += len(batch)
-                        if total + count > MAX_CANDLES:
-                            raise RuntimeError(f"too much data (over {MAX_CANDLES:,} candles): use fewer markets, a higher "
-                                               "timeframe or a shorter period")
+                        if market + count > MAX_MARKET_CANDLES:
+                            raise RuntimeError(f"too much data for {sym} (over {MAX_MARKET_CANDLES:,} candles in one market): use "
+                                               "a shorter period or a higher timeframe")
                     w(b"]")
-                    total += count
+                    market += count
                     if tf == fill_tf:
                         fills += count
+                total += market
                 w(b"}}" if "tfs" in spec else b"}")
             proc.stdin.write(b"]}")
             if not fills:
@@ -484,9 +486,18 @@ class Backtests:
             self.accounts.update_backtest(bid, status="running", progress=0.85, message=f"Running the engine on {total:,} candles")
             load_s = time.time() - t0
             out, err = proc.communicate(timeout=900)
-        except BaseException:
+        except BaseException as e:
+            dead = False
+            if isinstance(e, OSError):  # broken pipe: did the engine stop reading because it failed on an earlier market?
+                try:
+                    proc.wait(timeout=3)
+                    dead = True
+                except subprocess.TimeoutExpired:
+                    pass
             proc.kill()
-            proc.communicate()
+            _, err = proc.communicate()
+            if dead:
+                raise RuntimeError(f"engine error: {err.decode(errors='replace')[:300] or 'stopped reading the request'}") from None
             raise
         if proc.returncode != 0:
             raise RuntimeError(f"engine error: {err.decode(errors='replace')[:300]}")

@@ -87,9 +87,11 @@ hour are merged.
   E1–E5 and on 3 markets × 12 PB variants, 2026-12-20). Output: stats, monthly P&L, equity, in/out-of-sample split,
   Monte Carlo (10,000 reshuffles for drawdowns + bootstrap fan), trades; `sweep` mode runs a parameter grid. One job
   at a time; history comes from the chart cache (Open API, fetched once in 20k-candle chunks) and is streamed to the
-  engine in 20k-row batches (`ChartData.history_batches`), so a run of 1.09M candles (NAS100 + XAUUSD, M5 since 2020)
-  peaks at ≈ 175 MB in the container; cap 1.5M candles per run. Timing: that PB run takes ≈ 15 s from cache (first
-  download ≈ 8 min), the engine itself ≈ 1 s; 8 pairs × 7 years of H1 ≈ 10 s.
+  engine in 20k-row batches (`ChartData.history_batches`). The engine runs each market as soon as it has read it and
+  frees its candles before the next (markets never interact; the request's `markets` come last), so memory holds one
+  market: cap 2.5M candles **per market** (`MAX_MARKET_CANDLES`), any number of markets. NAS100 2020→2026 with the
+  1–5m trigger = 1.84M candles, ≈ 190 MB peak, ≈ 30 s. Timing: a PB run of NAS100 + XAUUSD M5 takes ≈ 15 s from cache
+  (first download ≈ 8 min), the engine itself ≈ 1 s; 8 pairs × 7 years of H1 ≈ 10 s.
 - Removed 2026-12-20: S1–S4 setup detectors (`engine/setups.py` keeps only `ny`/`stage`), `backtest.py`,
   `research.py`, the S1–S4 `/backtest` page (now redirects to the terminal's Backtest).
 Source in `terminal/` (React + TypeScript + Vite, Lightweight Charts v5 with our own drawing layer); `npm run build` writes
