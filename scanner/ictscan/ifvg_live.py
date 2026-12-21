@@ -6,13 +6,13 @@ engine reports where the playbook stands (`ifvg::status`: window, levels, per si
 trades (an entry on the newest candle = "open"). Every new stage becomes one event (alert feed, phone push):
 
   bias   the trading window opened and yesterday's daily candle gives the bias
-  tap    a 1H/4H/D FVG in the bias direction was tapped since the trading day began
+  tap    an HTF FVG in the bias direction was tapped since the trading day began
   sweep  a marked level (Asian / previous day / prior NY session / equal highs-lows) was swept inside the window
   entry  the inversion trigger fired: a trade (→ TradeDesk signal; placed at once in "auto" mode, else awaiting Approve)
   exit   the engine's trade reached its target or stop
 
-Parameters = the best tested version (backtest job 6c3a0131f8c3, NAS100 2020→: +0.124 R/trade, PF 1.15); the other
-markets are untested — the automation runs on demo as a forward test.
+Parameters and markets: see PARAMS / MARKETS below (the "reaction" rule, backtested on NAS100, XAUUSD, US30, US500;
+forex is untested) — the automation runs on demo as a forward test.
 """
 from __future__ import annotations
 
@@ -38,11 +38,14 @@ log = logging.getLogger("ictscan.ifvg")
 # highest 1–5m inversion, stop beyond the leg (at least 2× the 5m ATR), target 1H liquidity ≥ 2R.
 # 471 trades, 30.4 % wins, +0.18 R/trade, PF 1.25 (2020–23 +0.10, 2024→ +0.27); every market positive (US500 +0.04).
 PARAMS = {"windows": "ny", "bias": "daily", "bias_body": 0.3, "levels": "h4", "entry_rule": "reaction", "min_grade": "A+",
+          "h1_trend": False,  # 1H zones + 4H trend and "any time" were tested 2026-12-21 and lose (README)
           "require_sweep": False, "zone_hold": True, "tap_since": "day", "zone_age_days": 15.0,  # ≤ the 20 days of 5m kept live
           "sweep_asian": True, "sweep_pd": True, "sweep_ny": True, "sweep_eq": True, "sweep_side": "any", "eq_tol_atr": 0.1,
           "trigger_tf": "auto", "stop": "leg", "min_stop_atr": 2.0, "target": "liquidity", "min_rr": 2.0, "tp_on": "body",
           "max_trades_day": 2, "max_losses_day": 2, "stop_after_win": True, "news": True, "asian_cost_mult": 2.0, "live": True}
 HISTORY_DAYS = {"d1": 160, "h4": 90, "h1": 48, "m5": 20, "m1": 3}  # loaded at start (the engine keeps about this much)
+# The markets the user trades (2026-12-21): the three US indices, gold and every forex pair.
+MARKETS = ["NAS100", "US500", "US30", "XAUUSD", *(s for s, c in M4H_SYMBOLS.items() if c["class"] == "fx")]
 REFRESH_DAYS = {"d1": 3, "h4": 2, "h1": 1, "m5": 1}  # re-read from the broker every hour (and after a reconnect)
 STAGES = ("bias", "tap", "sweep", "entry", "exit")
 FRESH_S = 300    # an entry is only acted on this soon after its candle closed (a 5m trigger is seen when its 5m closes)
@@ -106,7 +109,7 @@ def derive(sym, res, now):
     out = []
     st = res.get("status") or {}
     w = st.get("window") or {}
-    wname = {"ny": "NY", "asian": "Asian"}.get(w.get("name"), w.get("name"))
+    wname = {"ny": "NY", "asian": "Asian", "day": "Trading-day"}.get(w.get("name"), w.get("name"))
     for side in ("long", "short"):
         s = st.get(side) or {}
         if not s.get("bias") or not w:
@@ -148,7 +151,7 @@ class LiveIFVG:
     def __init__(self, db_path, charts, client, desk=None, on_event=None, markets=None, engine_path=None):
         self.db_path, self.charts, self.client, self.desk = db_path, charts, client, desk
         self.on_event = on_event or (lambda ev: None)
-        self.markets = list(markets or M4H_SYMBOLS)
+        self.markets = list(markets or MARKETS)
         self.engine_path = engine_path or find_engine()
         self.engine = None
         self.q = queue.Queue()
@@ -356,7 +359,7 @@ class LiveIFVG:
         if not r:
             note = "The live IFVG engine is loading this market." if self.info["status"] in ("starting", "loading") else "No data for this market yet."
             return {"symbol": sym, "bias": None, "score": None, "checklist": [], "as_of": None, "note": note}
-        wname = {"ny": "NY", "asian": "Asian"}.get(w.get("name"), "")
+        wname = {"ny": "NY", "asian": "Asian", "day": "Trading-day"}.get(w.get("name"), "")
         when = f"{wname} window {ny(w['ws'])}–{ny(w['we'])} NY" + (" (open now)" if w.get("active") else " (next)") if w else "—"
         side = next((s for s in ("long", "short") if (st.get(s) or {}).get("bias")), None)
         s = st.get(side) or {} if side else {}

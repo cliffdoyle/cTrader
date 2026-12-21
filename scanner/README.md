@@ -174,7 +174,12 @@ terminal at `/app/`. The scanner process still owns the cTrader connection (live
   on the wrong side). Backtest 2020-03→2026-12 on the markets with cached 1m (NAS100, XAUUSD, US30, US500): old rule
   2516 tr −0.065 R; reaction 1H/4H/D zones −0.19 / −0.22 / −0.45 R; NY window only is the one that works; live rule
   **471 tr, 30.4 % wins, +0.18 R, PF 1.25** (2020–23 +0.10, 2024→ +0.27), every market positive (US500 +0.04). Other
-  markets are untested.
+  markets are untested. Also tested (same 4 markets, full 1m): any time of day (`windows: all`, 17:00 → 17:00 NY) 2096 tr
+  −0.08 R (by entry hour: NY AM +0.18, London 02–05 +0.14 but 2024→ −0.08, Asian 20–00 −0.30, 00–02 −0.39); 1H zones
+  with the 4H trend (`h1_trend`) in the NY window: the 1H trades −0.23 R (−0.18 without the trend gate). Live markets
+  (`MARKETS`): NAS100, US500, US30, XAUUSD + the 28 forex pairs. Trade screenshots of reaction trades: 1 daily bias ·
+  2–3 the zone and its first touch · 4–8 execution, with the rules checklist (numbers each rule was checked with) as a
+  footer — the same lines go to the AI advisor.
 
 ## Phone app and notifications (2026-12-21)
 Mobile-first terminal: under 900 px a bottom tab bar (Charts · Auto · Alerts · Tests · More), stacked cards, chart menus

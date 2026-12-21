@@ -494,7 +494,8 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
     let leg_n = ((p.leg_hours * H as f64) / s.tb_secs as f64).round().max(2.0) as usize;
     let leg_secs = (p.leg_hours * H as f64) as i64;
     let first_local = (m5[0].t + ny_offset(m5[0].t)).div_euclid(DAY);
-    let last_local = (m5[m5.len() - 1].t + ny_offset(m5[m5.len() - 1].t)).div_euclid(DAY);
+    // "all": day d's window opens at (d−1) 17:00, so after 17:00 the running trading day is the next calendar day
+    let last_local = (m5[m5.len() - 1].t + ny_offset(m5[m5.len() - 1].t)).div_euclid(DAY) + i64::from(p.windows == "all");
     let end_t = m5[m5.len() - 1].e;
     let mut trigs: Vec<Trig> = Vec::new();
     for d in first_local..=last_local {
@@ -681,6 +682,8 @@ fn evidence(c: &Cand, p: &Params) -> serde_json::Value {
                                         "prev_c": pc * sg, "body": (b.c - b.o).abs() / (b.h - b.l).max(1e-12)});
         ev["stop_rule"] = serde_json::json!({"leg": c.raw_stop * sg, "floored": (c.stop - c.raw_stop).abs() > 1e-9, "min_atr": p.min_stop_atr,
                                              "rr": (c.tp - c.entry) / (c.entry - c.stop).max(1e-12), "min_rr": p.min_rr});
+        ev["h1_trend"] = p.h1_trend.into();
+        ev["zone_hold"] = p.zone_hold.into();
     }
     ev
 }

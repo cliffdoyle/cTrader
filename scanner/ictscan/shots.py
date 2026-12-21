@@ -56,6 +56,45 @@ def _zone_name(z, long, digits):
     return f"{tf} {'bullish' if long else 'bearish'} FVG · {_fmt(abs(z['hi'] - z['lo']), digits)} pts"
 
 
+WINDOW_NAME = {"ny": "NY AM", "asian": "Asian", "day": "any time"}
+
+
+def rule_lines(t, ev, digits):
+    """The reaction rule, one line per rule with the numbers it was checked with (screenshot footer, AI context)."""
+    f = lambda x: "—" if x is None else _fmt(x, digits)  # noqa: E731
+    long = t["dir"] == "long"
+    hm = lambda x: _ny(x).strftime("%a %d %b %H:%M")  # noqa: E731
+    out = []
+    b = ev.get("bias")
+    if b:
+        out.append((True, f"1 · Bias: daily close {f(b['c'])} {'above' if long else 'below'} the prior close {f(b['prev_c'])} "
+                          f"(body {b['body'] * 100:.0f}% of the range)"))
+    z = ev.get("zone")
+    if z:
+        txt = f"2 · Zone: {TF_NAME.get(TF_SEC.get(z['tf'], 0), z['tf'])} {'bullish' if long else 'bearish'} FVG {f(z['lo'])}–{f(z['hi'])}, formed {hm(z['formed'])}"
+        if z["tf"] == "h1" and ev.get("h1_trend"):
+            txt += " · 4H structure with the bias"
+        out.append((True, txt))
+        out.append((True, f"3 · First touch of the zone, made by the manipulation leg: {hm(z['tap_t'])} NY"))
+        if ev.get("zone_hold"):
+            out.append((True, f"4 · Zone held: no 5m close {'below' if long else 'above'} {f(z['lo'] if long else z['hi'])} before the entry"))
+    s, leg = ev.get("sweep"), ev.get("leg") or {}
+    out.append((bool(s), f"5 · Liquidity: {s['kind']} {s['side']} {f(s['level'])} swept by the leg's {'low' if long else 'high'} "
+                         f"{f(leg.get('p1'))} → {ev.get('grade', '')}" if s else "5 · Liquidity: the leg swept no marked level or 15m swing (grade A)"))
+    g, inv = ev.get("gap") or {}, ev.get("inv") or {}
+    out.append((True, f"6 · Entry: {TF_NAME.get(g.get('tf_secs'), '?')} IFVG {f(g.get('lo'))}–{f(g.get('hi'))} closed through at "
+                      f"{_ny(inv['t1']).strftime('%H:%M') if inv.get('t1') else '?'} NY → {f(t['entry'])}"))
+    sr = ev.get("stop_rule") or {}
+    st = f"7 · Stop {f(t['stop'])}: beyond the leg's {'low' if long else 'high'} ({f(sr.get('leg'))} incl. spread)"
+    if sr.get("floored"):
+        st += f", widened to {sr.get('min_atr'):g}× the 5m ATR"
+    out.append((True, st))
+    if t.get("target") is not None and sr:
+        out.append((sr.get("rr", 0) >= sr.get("min_rr", 0) - 1e-6,
+                    f"8 · Target {f(t['target'])}: nearest untaken 1H liquidity, {sr.get('rr', 0):.1f}R (minimum {sr.get('min_rr', 0):g}R)"))
+    return [{"ok": ok, "text": txt} for ok, txt in out]
+
+
 class Shots:
     def __init__(self, charts):
         self.charts = charts
@@ -91,7 +130,7 @@ class Shots:
         when = _ny(te).strftime("%a %d %b %Y %H:%M NY")
         head = f"{sym} · {'Long' if long else 'Short'} · {when}"
         if ev:
-            head += f" · {'NY AM' if ev['window'] == 'ny' else 'Asian'} · stop beyond {'the leg' if ev['stop'] == 'leg' else 'the inversion candle'}"
+            head += f" · {WINDOW_NAME.get(ev['window'], ev['window'])} · stop beyond {'the leg' if ev['stop'] == 'leg' else 'the inversion candle'}"
         right = f"{r_txt}  {'target' if win else 'stop'}  ·  risk {_fmt(risk, digits)}"
         req = {"width": w, "height": h, "dpr": dpr, "dark": dark, "header": head, "header_right": right,
                "header_color": GREEN if win else RED, "panels": [exe]}
@@ -100,6 +139,9 @@ class Shots:
             req["header_right"] = r_txt
             exe["weight"] = 1
             return req
+        if ev.get("rule") == "reaction":
+            exe["title"] = f"4–8 · execution · {trig}"
+            return self._reaction(req, t, ev, sym, digits, exe)
 
         # ---- context panel (1H, or 4H for a 4H/daily zone) ----
         z = ev.get("zone")
@@ -159,8 +201,9 @@ class Shots:
         te, tx, long, win = t["t_entry"], t["t_exit"], t["dir"] == "long", t["r"] > 0
         ov = []
         if ev:
-            label = "Asian 20:00–00:00 NY" if ev["window"] == "asian" else "NY AM 08:30–12:00"
-            ov.append({"kind": "band", "t0": ev["ws"], "t1": ev["we"], "fill": BLUE + "12", "label": label})
+            label = {"asian": "Asian 20:00–00:00 NY", "ny": "NY AM 08:30–12:00"}.get(ev["window"])
+            if label:  # an all-day window would shade everything
+                ov.append({"kind": "band", "t0": ev["ws"], "t1": ev["we"], "fill": BLUE + "12", "label": label})
             z = ev.get("zone")
             if z:
                 ov.append({"kind": "rect", "t0": max(z["formed"], start), "t1": tx, "p0": z["lo"], "p1": z["hi"], "fill": GOLD + "1c",
@@ -196,6 +239,46 @@ class Shots:
                    "below": (not long) if win else long})
         return {"symbol": sym, "digits": digits, "tf_secs": sec, "bars": bars, "show_last": False, "overlays": ov, "weight": 1.5,
                 "title": title, "view": {"from": start, "to": end, "margin": 3}}
+
+    def _reaction(self, req, t, ev, sym, digits, exe):
+        """Reaction-rule trade: 1 daily bias · 2–3 the HTF zone and its first touch · 4–8 execution, with the rules
+        checklist underneath — every rule shown with the numbers it was checked with."""
+        long, te = t["dir"] == "long", t["t_entry"]
+        D = 86400
+        # 1 · daily bias: the bias candle and the close before it
+        bt, b = ev["bias_t"], ev.get("bias") or {}
+        d1 = self._bars(sym, "d1", bt - 16 * D, bt + 2 * D)
+        dov = []
+        if b:
+            dov.append({"kind": "hline", "p": b["prev_c"], "t0": bt - 2 * D, "t1": bt + D, "color": INK, "dash": True, "label": "prior close"})
+            dov.append({"kind": "hline", "p": b["c"], "t0": bt - D, "t1": bt + D, "color": GREEN if long else RED, "label": "bias close"})
+            dov.append({"kind": "marker", "t": bt + D // 2, "p": b["h"] if long else b["l"], "text": "bias", "color": GREEN if long else RED,
+                        "below": False if long else True})
+        daily = {"symbol": sym, "digits": digits, "tf_secs": D, "bars": d1, "show_last": False, "overlays": dov, "weight": 0.55,
+                 "fade_after": bt + D, "title": f"1 · daily bias {'bullish' if long else 'bearish'}",
+                 "view": {"from": bt - 10 * D, "to": bt + D, "margin": 1}}
+        panels = [daily]
+        # 2–3 · the zone on its own timeframe and the leg's first touch
+        z = ev.get("zone")
+        if z:
+            zsec = TF_SEC.get(z["tf"], 14400)
+            z0, z1 = z["formed"] - 3 * zsec, te + 8 * zsec
+            zb = self._bars(sym, z["tf"], z0 - 20 * zsec, z1)
+            name = TF_NAME.get(zsec, z["tf"])
+            zov = [{"kind": "rect", "t0": z0, "t1": te + 4 * zsec, "p0": z["lo"], "p1": z["hi"], "fill": GOLD + "33", "stroke": GOLD_DEEP,
+                    "label": f"2 · {name} {'bullish' if long else 'bearish'} FVG"},
+                   {"kind": "marker", "t": z["tap_t"], "p": z["hi"] if long else z["lo"], "text": "3 · first touch", "color": GOLD_DEEP,
+                    "below": False if long else True},
+                   {"kind": "marker", "t": te, "p": t["entry"], "text": "entry", "color": INK, "below": long}]
+            panels.append({"symbol": sym, "digits": digits, "tf_secs": zsec, "bars": zb, "show_last": False, "overlays": zov, "weight": 0.9,
+                           "fade_after": te, "title": f"2–3 · {name} zone · first touch by the leg",
+                           "view": {"from": z0 - 12 * zsec, "to": z1, "margin": 1}})
+        panels.append(exe)
+        req["panels"] = panels
+        req["checklist"] = rule_lines(t, ev, digits)
+        req["header"] += f" · grade {ev.get('grade', '')}"
+        req["height"] = 920
+        return req
 
     def png(self, job, i, size="full", dark=False):
         return self.render(self.request(job, i, size, dark))

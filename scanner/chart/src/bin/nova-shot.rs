@@ -6,7 +6,8 @@
 //!                "bars": [[t, o, h, l, c, v], ...], "view": {"from": t0, "to": t1, "margin": 6}, "title": "…",
 //!                "show_last": true, "fade_after": t?, "overlays": [...]}   (fade_after: candles from t on are faded)
 //! Several panels side by side under a header: {"width", "height", "dpr", "dark", "header": "…", "header_right": "…",
-//!                "header_color": "#1f9d55", "panels": [{ chart fields + "weight": 1.0 }, ...]}
+//!                "header_color": "#1f9d55", "panels": [{ chart fields + "weight": 1.0 }, ...],
+//!                "checklist": [{"ok": true, "text": "1 · Bias: …"}, ...]}   (optional rules footer, two columns)
 //! Overlays: {"kind": "band", t0, t1, fill, label?} · {"kind": "rect", t0, t1, p0, p1, fill, stroke?, label?, fit?}
 //!           · {"kind": "hline", p, t0?, t1?, color, dash?, width?, label?, tag?, fit?}
 //!           · {"kind": "line", t0, p0, t1, p1, color, width?, dash?} · {"kind": "marker", t, p, text, color, below?}
@@ -273,13 +274,13 @@ fn compose(req: Req, dpr: f32, dark: bool) -> Vec<u8> {
         let col_w = w as f32 / 2.0;
         for (i, item) in req.checklist.iter().enumerate() {
             let (cx, cy) = ((i / rows) as f32 * col_w + 16.0 * dpr, top + (12.0 + 22.0 * (i % rows) as f32) * dpr);
-            let c = if item.ok { th.up } else { th.down };
+            let c = if item.ok { [0x1f, 0x9d, 0x55] } else { [0xd1, 0x43, 0x43] }; // green met / red not met, whatever the candle colours
             let sq = 10.0 * dpr;
             let data = pm.data_mut();
             for yy in (cy + 3.0 * dpr) as usize..(cy + 3.0 * dpr + sq) as usize {
                 for xx in cx as usize..(cx + sq) as usize {
                     if xx < w && yy < h {
-                        data[(yy * w + xx) * 4..(yy * w + xx) * 4 + 4].copy_from_slice(&[c.r, c.g, c.b, 255]);
+                        data[(yy * w + xx) * 4..(yy * w + xx) * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
                     }
                 }
             }

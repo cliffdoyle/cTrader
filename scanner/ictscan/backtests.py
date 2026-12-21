@@ -208,10 +208,12 @@ STRATEGIES = {
         "tf_label": "D1 bias · 1H/4H/D1 levels · 5m trigger",
         "defaults": {"symbols": ["NAS100"], "start": "2020-01-01", "split": "2024-01-01"},
         "params": {
-            "windows": {"label": "Trading windows", "type": "choice", "default": "both", "choices": ["both", "asian", "ny"],
-                        "labels": ["Asian + NY morning", "Asian only (20:00–00:00)", "NY morning only (08:30–12:00)"],
+            "windows": {"label": "Trading windows", "type": "choice", "default": "both", "choices": ["both", "asian", "ny", "all"],
+                        "labels": ["Asian + NY morning", "Asian only (20:00–00:00)", "NY morning only (08:30–12:00)",
+                                   "Any time (17:00 → 17:00 NY)"],
                         "help": "Which sessions may produce trades (New York time). The sweep and the trigger must both "
-                                "happen inside the window."},
+                                "happen inside the window. Any time = the whole trading day is one window (needs all 1m "
+                                "history, not only the session hours)."},
             "bias": {"label": "Daily bias", "type": "choice", "default": "daily", "choices": ["daily", "none"],
                      "labels": ["Required (playbook)", "Off — both directions"],
                      "help": "Playbook: trade only in the direction of yesterday's daily close vs the close before it. "
@@ -237,6 +239,9 @@ STRATEGIES = {
             "min_grade": {"label": "Reaction: minimum grade", "type": "choice", "default": "A", "choices": ["A", "A+"],
                           "labels": ["A (any reaction)", "A+ only (the leg swept liquidity)"],
                           "help": "Reaction rule only: trade every reaction, or only those whose leg took liquidity."},
+            "h1_trend": {"label": "1H FVGs only with the 4H trend", "type": "bool", "default": False,
+                         "help": "A 1H gap counts only while the 4H market structure (its last break of structure) points the "
+                                 "same way as the daily bias."},
             "tap_since": {"label": "Tap must happen since", "type": "choice", "default": "day", "choices": ["day", "window"],
                           "labels": ["Start of the trading day", "Start of the window"],
                           "help": "How recent the level tap must be: any time since 17:00 NY (the trading day), or inside "
@@ -455,7 +460,7 @@ class Backtests:
                     w(b"[")
                     count = 0
                     for batch in self.charts.history_batches(sym, tf, s["start"] - warm * 86400, s["end"]):
-                        if tf == "m1":
+                        if tf == "m1" and s["params"].get("windows") != "all":  # any time of day needs every minute
                             batch = [r for r in batch if near_ifvg_window(r[0])]
                             if not batch:
                                 continue

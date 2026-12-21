@@ -269,13 +269,18 @@ class HelperTests(unittest.TestCase):
              "tp": 125.0, "price": 112.0, "r": 0.4, "pnl": 20.0, "closed": None, "plan": {"sl": 105.0},
              "ev": {"grade": "A+", "window": "ny", "ws": t0, "we": t0 + 12600, "zone": {"tf": "h4", "lo": 100.0, "hi": 104.0, "formed": t0 - 86400, "tap_t": t0 - 600},
                     "sweep": {"kind": "Asian session", "side": "low", "level": 99.5, "t": t0 - 300}, "leg": {"t0": t0 - 900, "p0": 108, "t1": t0 - 300, "p1": 99},
-                    "gap": {"tf_secs": 180, "lo": 106.0, "hi": 107.0}}}
+                    "gap": {"tf_secs": 180, "lo": 106.0, "hi": 107.0}, "rule": "reaction", "zone_hold": True, "inv": {"t1": t0},
+                    "bias": {"o": 90.0, "c": 99.0, "h": 100.0, "l": 89.0, "prev_c": 95.0, "body": 0.82},
+                    "stop_rule": {"leg": 98.9, "floored": True, "min_atr": 2.0, "rr": 3.0, "min_rr": 2.0}}}
         reply = '{"action": "protect", "summary": "Held the zone.", "points": ["a", "b"], "stop": "110", "answer": "yes"}'
         with mock.patch("ictscan.ai.complete", return_value=reply) as c:
             out = trade_review.advice(charts, t, "break-even?")
         msg, system = c.call_args[0][0][0]["content"], c.call_args[1]["system"]
         self.assertIs(system, trade_review.ADVISOR)
         for part in ("NAS100 long", "grade A+", "H4 bullish FVG 100.0–104.0", "Asian session low 99.5", "best +4.00R",
+                     "met: 1 · Bias: daily close 99.0 above the prior close 95.0 (body 82%", "met: 4 · Zone held: no 5m close below 100.0",
+                     "met: 7 · Stop 105.0: beyond the leg's low (98.9 incl. spread), widened to 2× the 5m ATR",
+                     "met: 8 · Target 125.0: nearest untaken 1H liquidity, 3.0R (minimum 2R)",
                      "Trader's question: break-even?"):
             self.assertIn(part, msg)
         self.assertEqual((out["action"], out["stop"], out["points"]), ("protect", 110.0, ["a", "b"]))
