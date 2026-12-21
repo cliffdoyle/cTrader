@@ -56,6 +56,14 @@ pub unsafe extern "C" fn nc_set_dark(c: *mut Chart, dark: u32) {
     (*c).set_dark(dark != 0);
 }
 
+/// Candle colours as 0xRRGGBBAA: up body, up wick, down body, down wick; all 0 = the theme's own.
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_colors(c: *mut Chart, up: u32, up_wick: u32, down: u32, down_wick: u32) {
+    let rgba = |v: u32| crate::theme::rgba((v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let all = [up, up_wick, down, down_wick];
+    (*c).set_colors((all != [0; 4]).then(|| all.map(rgba)));
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn nc_pan(c: *mut Chart, dx: f32) {
     (*c).pan(dx);
@@ -139,6 +147,11 @@ pub unsafe extern "C" fn nc_stretch_price(c: *mut Chart, dy: f32) {
 #[no_mangle]
 pub unsafe extern "C" fn nc_pan_price(c: *mut Chart, dy: f32) {
     (*c).pan_price(dy);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nc_drag_price(c: *mut Chart, dy: f32) {
+    (*c).drag_price(dy);
 }
 
 #[no_mangle]

@@ -138,6 +138,8 @@ pub struct Chart {
     pub tz: Vec<(i64, i64)>,
     /// Unix time now (the forming candle's countdown under the last-price tag); None = no countdown.
     pub now: Option<i64>,
+    /// User candle colours (up, up wick, down, down wick) laid over the light / dark theme.
+    colors: Option<[Rgba; 4]>,
 }
 
 /// Axis-aligned rectangle written straight into the premultiplied RGBA buffer (candles, grid and labels are all
@@ -186,7 +188,7 @@ impl Chart {
             mode: ScaleMode::Normal, inverted: false, auto_scale: true, session_breaks: true, legend: true, hover: None,
             lines: Vec::new(), panes: Vec::new(), drawings: DrawState::default(), ict: ict::Ict::default(), sessions: sessions::Sessions::default(), htf: Vec::new(),
             ict_ov: Vec::new(), ict_dirty: false, pm, fonts: Fonts::new(), lo: 0.0, hi: 1.0, pct_base: 1.0, shown: Vec::new(),
-            info: String::new(), tz: Vec::new(), now: None,
+            info: String::new(), tz: Vec::new(), now: None, colors: None,
         }
     }
 
@@ -208,6 +210,21 @@ impl Chart {
 
     pub fn set_dark(&mut self, dark: bool) {
         self.theme = if dark { DARK } else { LIGHT };
+        self.apply_colors();
+    }
+
+    /// Candle colours chosen by the user (up body, up wick, down body, down wick); None = the theme's.
+    pub fn set_colors(&mut self, colors: Option<[Rgba; 4]>) {
+        self.colors = colors;
+        let dark = self.theme.bg == DARK.bg;
+        self.theme = if dark { DARK } else { LIGHT };
+        self.apply_colors();
+    }
+
+    fn apply_colors(&mut self) {
+        if let Some([u, uw, d, dw]) = self.colors {
+            (self.theme.up, self.theme.up_wick, self.theme.down, self.theme.down_wick) = (u, uw, d, dw);
+        }
     }
 
     pub fn set_bars(&mut self, bars: Vec<Bar>, tf_secs: i64) {
@@ -454,6 +471,12 @@ impl Chart {
         let d = dy as f64 / self.plot_h() as f64 * (self.hi - self.lo) * if self.inverted { -1.0 } else { 1.0 };
         self.lo += d;
         self.hi += d;
+    }
+
+    /// Free drag up / down (cTrader): leaves auto-scale (from the range it last showed) and moves the price range.
+    pub fn drag_price(&mut self, dy: f32) {
+        self.auto_scale = false;
+        self.pan_price(dy);
     }
 
     pub fn reset_scale(&mut self) {
@@ -1315,6 +1338,17 @@ mod tests {
         assert_eq!(c.rank(i + 12), 3); // 18:00 NY: a new hour
         assert_eq!(c.rank(i + 6), 2); // 17:30 NY: a half hour
         assert_eq!(c.time_label(i + 12, 3), "18:00");
+    }
+
+    #[test]
+    fn user_candle_colours_survive_a_theme_switch_and_can_be_cleared() {
+        let mut c = Chart::new(400.0, 300.0, 1.0);
+        let (g, r) = (crate::theme::rgb(0x26, 0xa6, 0x9a), crate::theme::rgb(0xef, 0x53, 0x50));
+        c.set_colors(Some([g, g, r, r]));
+        c.set_dark(true);
+        assert_eq!((c.theme.up, c.theme.down_wick, c.theme.bg), (g, r, DARK.bg));
+        c.set_colors(None);
+        assert_eq!((c.theme.up, c.theme.down), (DARK.up, DARK.down));
     }
 
     #[test]

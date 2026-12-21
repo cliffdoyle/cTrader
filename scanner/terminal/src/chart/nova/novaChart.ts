@@ -14,6 +14,7 @@ type Exports = {
   nc_set_bars(c: number, p: number, n: number, tf: number): void;
   nc_set_symbol(c: number, p: number, len: number, digits: number): void;
   nc_set_dark(c: number, dark: number): void;
+  nc_set_colors(c: number, up: number, upWick: number, down: number, downWick: number): void;
   nc_pan(c: number, dx: number): void;
   nc_zoom(c: number, factor: number, x: number): void;
   nc_render(c: number): number;
@@ -29,6 +30,7 @@ type Exports = {
   nc_set_hover(c: number, i: number): void;
   nc_stretch_price(c: number, dy: number): void;
   nc_pan_price(c: number, dy: number): void;
+  nc_drag_price(c: number, dy: number): void;
   nc_reset_scale(c: number): void;
   nc_reset_view(c: number): void;
   nc_auto_scale(c: number): number;
@@ -220,6 +222,12 @@ export class NovaChart {
   setDark(dark: boolean) {
     this.x.nc_set_dark(this.c, dark ? 1 : 0);
   }
+  /** Candle colours "#rrggbb" (body and wick); empty = the theme's own. */
+  setColors(up: string, down: string) {
+    const h = (s: string) => (/^#[0-9a-f]{6}$/i.test(s) ? ((parseInt(s.slice(1), 16) << 8) | 0xff) >>> 0 : 0);
+    const [u, d] = up && down ? [h(up), h(down)] : [0, 0];
+    this.x.nc_set_colors(this.c, u, u, d, d);
+  }
   setStyle(style: number) {
     this.x.nc_set_style(this.c, style);
   }
@@ -255,6 +263,10 @@ export class NovaChart {
   }
   panPrice(dy: number) {
     this.x.nc_pan_price(this.c, dy);
+  }
+  /** Free vertical drag (cTrader): switches auto-scale off and moves the price range. */
+  dragPrice(dy: number) {
+    this.x.nc_drag_price(this.c, dy);
   }
   resetScale() {
     this.x.nc_reset_scale(this.c);

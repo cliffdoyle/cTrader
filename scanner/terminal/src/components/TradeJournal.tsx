@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowLeft, CandlestickChart, Info, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import { api } from "../api";
 import { useTheme } from "../lib/theme";
@@ -119,11 +120,13 @@ function TradeDetail({ t, ai, onClose }: { t: JournalTrade; ai: boolean; onClose
     }
   };
   const ev = t.ev;
-  return (
+  // rendered at the document root: the cards' fade-in animation would otherwise make this overlay scroll with the page
+  return createPortal(
     <div className="modal-bg" onClick={onClose}>
       <div className="modal wide trade-modal" onClick={(e) => e.stopPropagation()}>
         <header>
-          <b>{t.symbol} {t.dir === "long" ? "Long" : "Short"} · {t.lots ?? "—"} lots · {nyTime(t.opened)} NY
+          <b><button className="ghost-btn small back-btn" onClick={onClose}><ArrowLeft size={13} /> Trades</button>
+            {t.symbol} {t.dir === "long" ? "Long" : "Short"} · {t.lots ?? "—"} lots · {nyTime(t.opened)} NY
             {live ? <span className="badge live-dot">open</span> : <span className="badge soft">{t.outcome || t.status}</span>}</b>
           <span className="modal-actions"><button className="ghost-btn small" onClick={() => openTradeOnChart(t)}><CandlestickChart size={13} /> Open on chart</button>
             <a className="ghost-btn small" href={url} target="_blank" rel="noreferrer">Open full size</a>
@@ -171,8 +174,13 @@ function TradeDetail({ t, ai, onClose }: { t: JournalTrade; ai: boolean; onClose
             </div>
           )}
         </div>
+        <footer className="trade-modal-foot">
+          <button className="ghost-btn" onClick={onClose}><ArrowLeft size={14} /> Back to trades</button>
+          <button className="ghost-btn" onClick={() => openTradeOnChart(t)}><CandlestickChart size={14} /> Open on chart</button>
+        </footer>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

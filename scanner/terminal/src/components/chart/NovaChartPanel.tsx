@@ -54,8 +54,14 @@ const SESS_DEFAULT: SessionsSettings = {
 const SESS_HISTORY: [string, number][] = [["Off", 0], ["1 month", 31], ["3 months", 92], ["6 months", 183], ["1 year", 366]];
 const PAGE = 1500;
 
-type View = { style: number; mode: ScaleMode; inverted: boolean; magnet: boolean; volH: number };
+type View = { style: number; mode: ScaleMode; inverted: boolean; magnet: boolean; volH: number; colors?: { preset: string; up: string; down: string } };
 const VIEW_DEFAULT: View = { style: 0, mode: 0, inverted: false, magnet: false, volH: 96 };
+/** Candle colour presets (up, down); "nova" = the theme's gold / ink. */
+const CANDLE_PRESETS: [string, string, string, string][] = [
+  ["nova", "Nova (gold / ink)", "", ""], ["tv", "TradingView (teal / red)", "#26a69a", "#ef5350"],
+  ["ctrader", "cTrader (green / red)", "#1f9d55", "#e53935"], ["bright", "Bright green / red", "#00c853", "#ff1744"],
+  ["blue", "Blue / red", "#2962ff", "#f23645"], ["mono", "Grey / black", "#b0b0b0", "#1c1c1c"],
+];
 function loadJson<T>(key: string, dflt: T): T {
   try {
     return { ...dflt, ...JSON.parse(localStorage.getItem(key) || "{}") };
@@ -127,7 +133,8 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
   const frame = useRef(0);
   const layersDirty = useRef(true);
   const mouse = useRef<{ x: number; y: number } | null>(null);
-  const drag = useRef<{ kind: "plot" | "price" | "time" | "split" | "draw"; x: number; y: number; pane?: number; h?: number } | null>(null);
+  const drag = useRef<{ kind: "plot" | "price" | "time" | "split" | "draw"; x: number; y: number; pane?: number; h?: number;
+    vy?: number; free?: boolean } | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<number | null>(null);
   const [ready, setReady] = useState(false);
@@ -473,6 +480,7 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
     if (!ch) return;
     ch.setStyle(view.style);
     ch.setScale(view.mode, view.inverted);
+    ch.setColors(view.colors?.up || "", view.colors?.down || "");
     ch.setFlags(ind.sessions, false);
     ch.setIct(ictFrom(ind));
     ctl.magnet = view.magnet;
@@ -613,7 +621,14 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
     const dx = p.x - d.x, dy = p.y - d.y;
     if (d.kind === "plot") {
       ch.pan(dx);
-      ch.panPrice(dy);
+      // cTrader: the chart moves up / down too — once the drag has clearly gone vertical, auto-scale switches off
+      // (it comes back with the Auto button or a double-click on the price axis); small wobbles keep it on
+      d.vy = (d.vy ?? 0) + dy;
+      if (!d.free && !ch.autoScale) d.free = true;
+      if (!d.free && Math.abs(d.vy) > 10) {
+        d.free = true;
+        ch.dragPrice(d.vy);
+      } else if (d.free) ch.dragPrice(dy);
     } else if (d.kind === "price") ch.stretchPrice(dy);
     else if (d.kind === "time") ch.zoom(Math.exp(dx * 0.008), boxRef.current!.clientWidth - 72);
     else if (d.kind === "split" && d.pane !== undefined) {
@@ -773,10 +788,25 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
         <div className="dropdown">
           <button className="text-pill" title="Chart style" onClick={() => setMenu(menu === "style" ? null : "style")}>{STYLES[view.style]}</button>
           {menu === "style" && (
-            <div className="menu right" onMouseLeave={() => setMenu(null)}>
+            <div className="menu right style-menu" onMouseLeave={() => setMenu(null)}>
               {STYLES.map((s, k) => (
                 <button key={s} className={`menu-item ${view.style === k ? "on" : ""}`} onClick={() => { setView({ ...view, style: k }); setMenu(null); }}>{s}</button>
               ))}
+              <div className="menu-sep" />
+              <div className="menu-title">Candle colours</div>
+              {CANDLE_PRESETS.map(([id, label, up, down]) => (
+                <button key={id} className={`menu-item ${(view.colors?.preset || "nova") === id ? "on" : ""}`}
+                  onClick={() => setView({ ...view, colors: id === "nova" ? undefined : { preset: id, up, down } })}>
+                  <span className="swatches"><i style={{ background: up || pal.up }} /><i style={{ background: down || pal.down }} /></span>{label}
+                </button>
+              ))}
+              <div className="sess-row colour-row">
+                <span className="grow">Custom</span>
+                <label title="Up candles">Up <input type="color" value={view.colors?.up || "#26a69a"}
+                  onChange={(e) => setView({ ...view, colors: { preset: "custom", up: e.target.value, down: view.colors?.down || "#ef5350" } })} /></label>
+                <label title="Down candles">Down <input type="color" value={view.colors?.down || "#ef5350"}
+                  onChange={(e) => setView({ ...view, colors: { preset: "custom", up: view.colors?.up || "#26a69a", down: e.target.value } })} /></label>
+              </div>
             </div>
           )}
         </div>
