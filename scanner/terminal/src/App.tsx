@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  Bell, BookOpen, Bot, CandlestickChart, ChevronsLeft, ChevronsRight, FlaskConical, LayoutGrid, LogOut, Moon, MoreHorizontal, Newspaper, ShieldCheck, Sun,
+  Bell, BookOpen, Bot, CandlestickChart, ChevronsLeft, ChevronsRight, FlaskConical, LayoutGrid, LogOut, Moon, MoreHorizontal, Newspaper, ShieldCheck, Sparkles, Sun,
 } from "lucide-react";
 import { api, setUnauthorizedHandler } from "./api";
 import { BRAND } from "./brand";
@@ -16,25 +16,28 @@ import { BacktestPage } from "./pages/Backtest";
 import { Toasts, useAlerts } from "./components/Alerts";
 import { Terminal } from "./pages/Terminal";
 import { ChartLab } from "./pages/ChartLab";
+import { AILab } from "./pages/AILab";
 import { disablePush, pushSupported } from "./lib/push";
 
-type Route = "charts" | "backtest" | "portfolio" | "automation" | "journal" | "alerts" | "news" | "admin" | "chart-lab";
-const ROUTES: Route[] = ["charts", "backtest", "portfolio", "automation", "journal", "alerts", "news", "admin", "chart-lab"];
+type Route = "charts" | "backtest" | "portfolio" | "automation" | "journal" | "alerts" | "news" | "admin" | "chart-lab" | "lab";
+const ROUTES: Route[] = ["charts", "backtest", "portfolio", "automation", "journal", "alerts", "news", "admin", "chart-lab", "lab"];
 const parts = () => window.location.hash.replace(/^#\/?/, "").split("?")[0].split("/");
 const route = (): Route => {
   const r = parts()[0] as Route;
   return ROUTES.includes(r) ? r : "charts";
 };
 
-const NAV: { id: Route; label: string; icon: React.ReactNode }[] = [
+const NAV: { id: Route; label: string; icon: React.ReactNode; admin?: boolean }[] = [
   { id: "charts", label: "Charts", icon: <CandlestickChart size={17} /> },
   { id: "automation", label: "Automation", icon: <Bot size={17} /> },
   { id: "alerts", label: "Alerts", icon: <Bell size={17} /> },
   { id: "backtest", label: "Backtest", icon: <FlaskConical size={17} /> },
+  { id: "lab", label: "AI Lab", icon: <Sparkles size={17} />, admin: true },
   { id: "portfolio", label: "Portfolio", icon: <LayoutGrid size={17} /> },
   { id: "journal", label: "Journal", icon: <BookOpen size={17} /> },
   { id: "news", label: "News", icon: <Newspaper size={17} /> },
 ];
+const navFor = (user: User) => NAV.filter((n) => !n.admin || user.role === "admin");
 const PRIMARY: Route[] = ["charts", "automation", "alerts", "backtest"];
 
 /** Phones: a bottom tab bar (the sidebar is hidden under 900 px) with the rest in a "More" sheet. */
@@ -42,7 +45,7 @@ function MobileNav({ page, user, onLogout, unread }: { page: Route; user: User; 
   const [more, setMore] = useState(false);
   const [theme, toggleTheme] = useTheme();
   useEffect(() => setMore(false), [page]);
-  const rest = NAV.filter((n) => !PRIMARY.includes(n.id));
+  const rest = navFor(user).filter((n) => !PRIMARY.includes(n.id));
   return (
     <>
       {more && (
@@ -85,7 +88,7 @@ function Sidebar({ page, user, onLogout, unread }: { page: Route; user: User; on
         </button>
       </div>
       <div className="side-nav">
-        {NAV.map((n) => (
+        {navFor(user).map((n) => (
           <a key={n.id} href={`#/${n.id}`} className={`side-btn ${page === n.id ? "on" : ""}`} title={n.label}>
             {n.icon}{wide && <span>{n.label}</span>}
             {n.id === "alerts" && unread > 0 && <i className="side-badge">{unread > 99 ? "99+" : unread}</i>}
@@ -173,6 +176,7 @@ export default function App() {
             plan={["Portfolio mode: the markets/timeframes that survived validation, bundled", "Equity curve, drawdown, best and worst month", "Live tracking month by month"]} />
         )}
         {page === "automation" && <Automation user={user} />}
+        {page === "lab" && user.role === "admin" && <AILab sub={sub} />}
         {page === "journal" && (
           <Soon crumb="Journal" title="Journal" intro="Your trade history synced from your broker, with statistics at a glance."
             plan={["Read-only sync from cTrader", "Win rate, R multiples, best sessions and markets", "Notes and screenshots per trade"]} />

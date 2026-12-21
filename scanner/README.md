@@ -146,6 +146,17 @@ The market-data connection stays view-only. Trading is a **separate** Open API c
   optional question) or "AI review" on a closed one. Sent: the trade, its setup evidence, 1m excursion since entry, last
   5m/1H candles, news within 3 h — no account data. Advice only: nothing is changed on the account. Needs
   `ICTSCAN_AI_PROVIDER` / `ICTSCAN_AI_KEY` (see `ai.py`). `POST /trade/trades/{id}/advice`.
+- **AI lab** (`ai_lab.py`, `web/ai_lab_api.py`, page `#/lab`, admin, 2026-12-21): a chat with a strategy analyst
+  (DeepSeek `deepseek-v4-pro` through the OpenAI-compatible API: `ICTSCAN_AI_PROVIDER=openai`, `ICTSCAN_AI_URL=
+  https://api.deepseek.com`, `ICTSCAN_AI_MODEL`, key in the droplet's `deploy/.env` only). It calls tools on the server:
+  the live rule + every backtest parameter, research notes (this README's IFVG sections, shipped in the image) + its
+  notebook (`ai_notes`), backtests (list, report with breakdowns, trades, strategy lab), cached-data coverage,
+  `run_backtest` (= the live rule + changed params through the normal backtest queue, clamped to cached candles so
+  nothing is downloaded, ≤ `ICTSCAN_AI_LAB_BACKTESTS`/day, default 30), the trade journal, the live engine's state /
+  events, candles. No tool trades or changes settings — it proposes. Each question runs on a thread (≤ 24 tool calls,
+  then it must answer; Stop = answer now; ≤ `ICTSCAN_AI_LAB_DAILY` questions/day, default 40); chats in `ai_chats`
+  keep the provider messages verbatim (DeepSeek's thinking mode needs every earlier `reasoning_content` back).
+  `GET /api/v2/ai/lab`, `POST /ai/lab/chats`, `GET /ai/lab/chats/{id}`, `POST …/messages | …/stop`, `DELETE …`.
 
 ## Live IFVG engine — the only scanner (`ifvg_live.py`, `backtester/src/serve.rs`, 2026-12-21)
 The old multi-strategy scan loop (MMXM / sweeps / PB / OB / S1–S4 over the store) no longer runs (`ICTSCAN_LEGACY_SCAN=1`
@@ -172,9 +183,12 @@ terminal at `/app/`. The scanner process still owns the cTrader connection (live
   on its own side. Why: an audit of the first 7 live entries (old playbook rule) found none where the leg touched the zone
   (taps 2–4 h earlier, mostly the Sunday reopen; entries 0.6–1.9 × 1H ATR from the zone; 4 zones already broken; sweeps
   on the wrong side). Backtest 2020-03→2026-12 on the markets with cached 1m (NAS100, XAUUSD, US30, US500): old rule
-  2516 tr −0.065 R; reaction 1H/4H/D zones −0.19 / −0.22 / −0.45 R; NY window only is the one that works; live rule
-  **471 tr, 30.4 % wins, +0.18 R, PF 1.25** (2020–23 +0.10, 2024→ +0.27), every market positive (US500 +0.04). Other
-  markets are untested. Also tested (same 4 markets, full 1m): any time of day (`windows: all`, 17:00 → 17:00 NY) 2096 tr
+  2516 tr −0.065 R; reaction 1H/4H/D zones −0.19 / −0.22 / −0.45 R; NY window only is the one that works; NY + 4H
+  rule **471 tr, 30.4 % wins, +0.18 R, PF 1.25** (2020–23 +0.10, 2024→ +0.27), every market positive (US500 +0.04).
+  **Live since 2026-12-21 night: only obvious FVGs** (`zone_min_atr` 1.0 = the 4H FVG at least as tall as the 4H ATR;
+  a 0.06× ATR US500 gap had shown "ready"): **94 tr, 36.2 % wins, +0.61 R, PF 1.92** (2020–23 +0.41, 2024→ +0.77),
+  every market positive; thresholds 0.9–1.25 all hold up, 1H zones stay weak (threshold picked after trying several,
+  so expect less live). Other markets are untested. Also tested (same 4 markets, full 1m): any time of day (`windows: all`, 17:00 → 17:00 NY) 2096 tr
   −0.08 R (by entry hour: NY AM +0.18, London 02–05 +0.14 but 2024→ −0.08, Asian 20–00 −0.30, 00–02 −0.39); 1H zones
   with the 4H trend (`h1_trend`) in the NY window: the 1H trades −0.23 R (−0.18 without the trend gate). Live markets
   (`MARKETS`): NAS100, US500, US30, XAUUSD + the 28 forex pairs. Trade screenshots of reaction trades: 1 daily bias ·

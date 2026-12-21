@@ -24,6 +24,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY --from=engine /src/target/release/nova-bt /app/bin/nova-bt
 COPY --from=chart /src/target/release/nova-shot /app/bin/nova-shot
 COPY ictscan ./ictscan
+COPY README.md ./README.md
 RUN useradd --system --uid 10001 scanner && mkdir -p /data && chown scanner /data
 USER scanner
 

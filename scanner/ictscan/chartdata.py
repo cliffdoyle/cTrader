@@ -198,6 +198,13 @@ class ChartData:
                 c.execute("INSERT OR REPLACE INTO edges VALUES (?,?,?)", (sym, tf, oldest))
 
     # --- long history for backtests ---
+    def coverage(self, sym, tf):
+        """(first, last) cached candle open time (unix s) or (None, None); None when candles don't come from the cache."""
+        if not self.online:
+            return None
+        with closing(self._conn()) as c:
+            return tuple(c.execute("SELECT MIN(t), MAX(t) FROM candles WHERE symbol=? AND tf=?", (sym, tf)).fetchone())
+
     def history_batches(self, sym, tf, start, end, size=20_000):
         """All candles with open time in [start, end] (unix s), oldest first, as lists of at most `size` (t,o,h,l,c,v)
         rows read lazily — backtests stream years of 5m candles without holding them all. With the Open API, missing

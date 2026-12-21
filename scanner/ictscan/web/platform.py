@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import ai
 from ..accounts import AccountError, Accounts
+from ..ai_lab import AILab
 from ..alerts import AlertWatcher, email_ready
 from ..backtests import TFS as BT_TFS, STRATEGIES, Backtests, find_engine
 from ..chartdata import TF_SEC
@@ -27,6 +28,7 @@ from ..config import ALERT_SETUPS, DASH_PASSWORD, DASH_USER, M4H_SYMBOLS, SYMBOL
 from ..ifvg_live import LiveIFVG
 from ..push import DEFAULT_KINDS as DEFAULT_PUSH, KINDS as PUSH_KINDS, Push
 from ..trading import TradeDesk
+from .ai_lab_api import add_ai_lab_routes
 from .trading_api import add_trading_routes
 
 COOKIE = "tsid"
@@ -523,5 +525,7 @@ def create_router(store, scanner, accounts: Accounts, charts):
     add_trading_routes(r, need, desk, live, session_user=lambda req: accounts.user_for(req.cookies.get(COOKIE)),
                        password_set=bool(DASH_PASSWORD), shots=shots, charts=charts)
     r.desk = desk
+    # AI lab: the strategy analyst reads all of the above and runs backtests (admin)
+    add_ai_lab_routes(r, need, AILab(accounts, bt, lab, charts, desk, live))
 
     return r

@@ -50,16 +50,17 @@ def status():
             "daily_limit": DAILY}
 
 
-def take_quota(user_id):
+def take_quota(user_id, kind="review", limit=None):
+    limit = DAILY if limit is None else limit
     day = datetime.now(timezone.utc).date().isoformat()
     with _usage_lock:
-        k = (user_id, day)
-        if _usage.get(k, 0) >= DAILY:
-            raise AIError(f"daily AI review limit reached ({DAILY})")
+        k = (user_id, kind, day)
+        if _usage.get(k, 0) >= limit:
+            raise AIError(f"daily AI {kind} limit reached ({limit})")
         _usage[k] = _usage.get(k, 0) + 1
 
 
-def _post(url, headers, body, timeout=60):
+def _post(url, headers, body, timeout=180):  # thinking models (DeepSeek V4) can take a minute or two
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"content-type": "application/json", **headers})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — fixed provider URL
@@ -88,6 +89,37 @@ def complete(messages, system=SYSTEM):
         res = _post(f"{URL or 'https://api.openai.com'}/v1/chat/completions", {"authorization": f"Bearer {KEY}"},
                     {**body, "model": model})
     return res["choices"][0]["message"]["content"]
+
+
+def chat(messages, tools, system, tool_choice=None, timeout=300):
+    """One tool-calling step (OpenAI-compatible providers: OpenAI, Azure, DeepSeek). `messages` are in the provider's
+    format and must carry every earlier assistant message as returned here — DeepSeek's thinking mode needs their
+    `reasoning_content` back on every later request with tools. Returns (assistant message, usage)."""
+    if not configured():
+        raise AIError("AI provider not configured")
+    if PROVIDER == "anthropic":
+        raise AIError("the AI lab needs an OpenAI-compatible provider (openai / azure / DeepSeek)")
+    model = MODEL or DEFAULT_MODEL[PROVIDER]
+    body = {"messages": [{"role": "system", "content": system}, *messages], "tools": tools}
+    if tool_choice:
+        body["tool_choice"] = tool_choice
+    if PROVIDER == "azure":
+        res = _post(f"{URL}/openai/deployments/{model}/chat/completions?api-version=2024-06-01", {"api-key": KEY}, body, timeout)
+    else:
+        res = _post(f"{URL or 'https://api.openai.com'}/v1/chat/completions", {"authorization": f"Bearer {KEY}"},
+                    {**body, "model": model}, timeout)
+    try:
+        m = res["choices"][0]["message"]
+    except (KeyError, IndexError, TypeError):
+        raise AIError(f"unexpected AI reply: {str(res)[:200]}") from None
+    out = {"role": "assistant", "content": m.get("content") or ""}
+    if m.get("reasoning_content"):
+        out["reasoning_content"] = m["reasoning_content"]
+    if m.get("tool_calls"):
+        out["tool_calls"] = [{"id": c["id"], "type": "function",
+                              "function": {"name": c["function"]["name"], "arguments": c["function"].get("arguments") or "{}"}}
+                             for c in m["tool_calls"]]
+    return out, res.get("usage") or {}
 
 
 def parse(text):
