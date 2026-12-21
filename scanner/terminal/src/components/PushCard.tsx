@@ -4,14 +4,14 @@ import { api } from "../api";
 import { deviceState, disablePush, enablePush, isStandalone, pushSupported } from "../lib/push";
 
 const KINDS: [string, string][] = [
-  ["entry", "IFVG entries"], ["exit", "IFVG results (target / stop)"], ["sweep", "Liquidity swept in a window"],
-  ["tap", "HTF FVG tapped"], ["bias", "Window opens with a bias"], ["trade", "My trades (fills, closes, halts)"], ["price", "My price alerts"],
+  ["ready", "A+ setup ready — waiting for the IFVG"], ["entry", "IFVG entries"],
+  ["trade", "My trades (fills, closes, halts)"], ["price", "My price alerts"],
 ];
 
 /** Phone / desktop notifications for this device (web push to the installed terminal). */
 export function PushCard({ admin }: { admin: boolean }) {
   const [state, setState] = useState<{ endpoint: string; kinds: string[] } | null | undefined>(undefined);
-  const [kinds, setKinds] = useState<string[]>(["entry", "exit", "sweep", "trade", "price"]);
+  const [kinds, setKinds] = useState<string[]>(["ready", "entry", "trade", "price"]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   useEffect(() => {

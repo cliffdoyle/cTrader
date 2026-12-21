@@ -32,9 +32,9 @@ class PushTests(unittest.TestCase):
         key = self.push.public_key()
         self.assertEqual(len(key), 87)  # 65-byte uncompressed P-256 point, base64url without padding
         self.assertEqual(pushmod.Push(self.push.db_path, self.push.key_path).public_key(), key)
-        self.push.subscribe(1, sub(1), ["entry", "exit", "bogus"])
+        self.push.subscribe(1, sub(1), ["ready", "entry", "bogus"])
         self.push.subscribe(2, sub(2), None)  # defaults
-        self.assertEqual(self.push.device(1, sub(1)["endpoint"]), ["entry", "exit"])
+        self.assertEqual(self.push.device(1, sub(1)["endpoint"]), ["ready", "entry"])
         with self.assertRaises(ValueError):
             self.push.subscribe(1, {"endpoint": "http://plain"}, ["entry"])
         with mock.patch.object(pushmod, "webpush") as wp:
@@ -57,6 +57,19 @@ class PushTests(unittest.TestCase):
             self.wait(wp, 1)
             time.sleep(0.1)
         self.assertIsNone(self.push.device(1, sub(1)["endpoint"]))
+
+    def test_devices_with_the_old_per_stage_kinds_get_the_ready_alert(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.push.db_path)) as c, c:
+            c.execute("INSERT INTO push_subs VALUES (?, 1, ?, ?, '')", (sub(5)["endpoint"], json.dumps(sub(5)), json.dumps(["sweep", "exit", "price"])))
+            c.execute("INSERT INTO push_subs VALUES (?, 1, ?, ?, '')", (sub(6)["endpoint"], json.dumps(sub(6)), json.dumps(["price"])))
+        pushmod.Push(self.push.db_path, self.push.key_path)
+        self.assertEqual(self.push.device(1, sub(5)["endpoint"]), ["ready", "price"])
+        self.assertEqual(self.push.device(1, sub(6)["endpoint"]), ["price"])
+        self.push.subscribe(1, sub(7), ["entry", "trade"])  # opted out of "ready" with the new kinds: stays out
+        pushmod.Push(self.push.db_path, self.push.key_path)
+        self.assertEqual(self.push.device(1, sub(7)["endpoint"]), ["entry", "trade"])
 
     def test_disabled_members_receive_nothing(self):
         self.push.allowed = lambda uid: uid != 2

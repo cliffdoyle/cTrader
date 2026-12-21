@@ -185,8 +185,13 @@ terminal at `/app/`. The scanner process still owns the cTrader connection (live
 Mobile-first terminal: under 900 px a bottom tab bar (Charts · Auto · Alerts · Tests · More), stacked cards, chart menus
 and dialogs as bottom sheets. Installable PWA (`public/manifest.webmanifest`, PNG icons, `public/sw.js`, no offline cache).
 Web push (`push.py`, `pywebpush`, VAPID key `DATA_DIR/vapid.pem`, contact `ICTSCAN_PUSH_CONTACT`): Alerts page → Phone
-notifications → choose kinds (IFVG entry / exit / sweep / tap / bias, my trades — admin, my price alerts) → Turn on; one
-subscription per device (`push_subs`), gone ones (404/410) are dropped. iPhone: Share → Add to Home Screen first (iOS 16.4+).
+notifications → choose kinds (A+ setup ready — waiting for the IFVG, IFVG entries, my trades — admin, my price alerts) →
+Turn on; one subscription per device (`push_subs`), gone ones (404/410) are dropped. Since 2026-12-21 the IFVG engine
+only alerts two stages (`ifvg_live.ALERT_STAGES`): **ready** = in the window the daily bias holds, the current leg made the
+first touch of an unmitigated 4H FVG, the zone holds and the leg swept liquidity (A+) — only the 1–5m inversion is
+missing (`ifvg::status` → `ready`; replay on NAS100: present 1 min before 10 of 12 entries, the other 2 touched the zone
+and inverted inside the same 5m candle) — and **entry**. Bias / tap / sweep / exit are recorded silently (scanner card
+only); devices subscribed to the old per-stage kinds were moved to "ready". iPhone: Share → Add to Home Screen first (iOS 16.4+).
 
 ## Nova chart (`chart/`, Rust, 2026-12-20 — phases 0, 1, 2, 3 (ICT overlays), 4-lite, 5)
 One renderer for the browser chart and the server-side backtest screenshots (plan: session plan.md). Crate

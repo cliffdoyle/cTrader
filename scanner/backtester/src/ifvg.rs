@@ -271,23 +271,35 @@ impl Side<'_> {
     /// prior NY / equal lows), else the highest 15m swing low confirmed before the leg began, at most `lookback` s old,
     /// still intact then, and traded through by the leg ("recently engineered" liquidity).
     fn leg_sweep(&self, lv: &Option<Levels>, tr: &Trig, lookback: i64) -> Option<Swept> {
+        self.leg_sweep_at(lv, tr.leg_low, tr.leg_t0, tr.leg_t1, lookback)
+    }
+
+    fn leg_sweep_at(&self, lv: &Option<Levels>, leg_low: f64, leg_t0: i64, leg_t1: i64, lookback: i64) -> Option<Swept> {
         if let Some(l) = lv {
-            if l.lmax.is_finite() && tr.leg_low < l.lmax {
-                return Some(Swept { level: l.lmax, kind: l.lkind, high: false, t: tr.leg_t1 });
+            if l.lmax.is_finite() && leg_low < l.lmax {
+                return Some(Swept { level: l.lmax, kind: l.lkind, high: false, t: leg_t1 });
             }
         }
-        let i0 = bisect_left_t(self.m5, tr.leg_t0);
+        let i0 = bisect_left_t(self.m5, leg_t0);
         let mut best: Option<f64> = None;
         for sw in &self.m15_sw.1 {
             let (c, b) = (self.m15[sw.conf], self.m15[sw.i]);
-            if c.e > tr.leg_t0 || b.t < tr.leg_t0 - lookback || sw.price <= tr.leg_low || best.is_some_and(|x| sw.price <= x) {
+            if c.e > leg_t0 || b.t < leg_t0 - lookback || sw.price <= leg_low || best.is_some_and(|x| sw.price <= x) {
                 continue;
             }
             if self.min_low(bisect_left_t(self.m5, b.e), i0) > sw.price {
                 best = Some(sw.price);
             }
         }
-        best.map(|level| Swept { level, kind: "15m swing", high: false, t: tr.leg_t1 })
+        best.map(|level| Swept { level, kind: "15m swing", high: false, t: leg_t1 })
+    }
+
+    /// Reaction rule, first touch by the leg: the highest-timeframe zone whose first touch happened during the leg
+    /// [leg_t0, leg_t1 + tf) and which the leg's low reached.
+    fn leg_tap(&self, leg_low: f64, leg_t0: i64, leg_t1: i64, tf: i64) -> Option<Tap> {
+        let rank = |tf: &str| match tf { "d1" => 3, "h4" => 2, _ => 1 };
+        let i = self.taps.partition_point(|x| x.t < leg_t0 - 300);
+        self.taps[i..].iter().take_while(|x| x.t < leg_t1 + tf).filter(|x| leg_low <= x.hi).max_by_key(|x| (rank(x.tf), x.t)).copied()
     }
 
     /// Nearest untaken 1H swing high above `entry` that is at least `min_rr` × risk away (price on the body or wick),
@@ -568,12 +580,7 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                 let tap = if p.levels == "none" {
                     Some(Tap { t: since, lo: f64::NAN, hi: f64::NAN, tf: "", formed: 0 })
                 } else if reaction {
-                    // the leg into the level makes the zone's first touch (its 5m candle may open up to 5 min before
-                    // the leg's start); several zones → the highest timeframe, then the latest
-                    let rank = |tf: &str| match tf { "d1" => 3, "h4" => 2, _ => 1 };
-                    let i = s.taps.partition_point(|x| x.t < tr.leg_t0 - 300);
-                    s.taps[i..].iter().take_while(|x| x.t < tr.leg_t1 + tr.tf).filter(|x| tr.leg_low <= x.hi)
-                        .max_by_key(|x| (rank(x.tf), x.t)).copied()
+                    s.leg_tap(tr.leg_low, tr.leg_t0, tr.leg_t1, tr.tf)
                 } else {
                     let from = if p.tap_max_h > 0.0 { since.max(t - (p.tap_max_h * H as f64) as i64) } else { since };
                     let i = s.taps.partition_point(|x| x.t < from);
@@ -879,6 +886,43 @@ pub fn status(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Pa
                     sweep = json!({"kind": sw.kind, "side": if high { "high" } else { "low" }, "level": sw.level * sg, "t": sw.t});
                 }
             }
+            // reaction rule: the setup is ready — the leg made the first touch of a zone that still holds (and swept
+            // liquidity for A+) — and only the 1–5m inversion is missing
+            let mut ready = serde_json::Value::Null;
+            if active && bias && p.entry_rule == "reaction" {
+                let leg_secs = (p.leg_hours * H as f64) as i64;
+                let lead: Vec<Bar>;
+                let (cands, tf): (&[Bar], i64) = if p.trigger_tf == "auto" && !s.m1.is_empty() {
+                    let w = &s.m1[bisect_left_t(s.m1, ws - leg_secs)..bisect_left_t(s.m1, we)];
+                    lead = if long { w.to_vec() } else { mirror(w) };
+                    (&lead, 60)
+                } else {
+                    (&s.tb[bisect_left_t(s.tb, ws - leg_secs)..], s.tb_secs)
+                };
+                let closed = &cands[..cands.partition_point(|b| b.e <= upto)];
+                let lowest = closed.iter().filter(|b| b.t >= ws).fold(None::<&Bar>, |m, b| if m.is_some_and(|m| m.l <= b.l) { m } else { Some(b) });
+                if let Some(lo) = lowest {
+                    let start = closed.iter().filter(|b| b.t >= lo.t - leg_secs && b.t <= lo.t)
+                        .fold(None::<&Bar>, |m, b| if m.is_some_and(|m| m.h >= b.h) { m } else { Some(b) });
+                    let (leg_t0, leg_p0) = start.map_or((lo.t, lo.h), |b| (b.t, b.h));
+                    if let Some(z) = s.leg_tap(lo.l, leg_t0, lo.t, tf) {
+                        let broke = p.zone_hold && {
+                            let (a, b) = (bisect_left_t(s.m5, z.t), bisect_right_e(s.m5, upto));
+                            s.m5_close.first_at_or_below(a, b, z.lo - 1e-9).is_some()
+                        };
+                        let sw = s.leg_sweep_at(&lv, lo.l, leg_t0, lo.t, p.eq_lookback_h * H);
+                        if !broke && (sw.is_some() || p.min_grade != "A+") {
+                            let (zlo, zhi) = if long { (z.lo, z.hi) } else { (-z.hi, -z.lo) };
+                            ready = json!({
+                                "grade": if sw.is_some() { "A+" } else { "A" },
+                                "zone": {"tf": z.tf, "lo": zlo, "hi": zhi, "formed": z.formed, "tap_t": z.t},
+                                "leg": {"t0": leg_t0, "p0": leg_p0 * sg, "t1": lo.t, "p1": lo.l * sg},
+                                "sweep": sw.map(|x| json!({"kind": x.kind, "side": if long { "low" } else { "high" }, "level": x.level * sg})),
+                            });
+                        }
+                    }
+                }
+            }
             let levels = match (&lv, long) {
                 (Some(l), true) => json!({
                     "high": l.hmin.is_finite().then(|| json!({"price": l.hmin, "kind": l.hkind})),
@@ -886,7 +930,7 @@ pub fn status(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Pa
                 }),
                 _ => serde_json::Value::Null,
             };
-            (json!({"bias": bias, "bias_t": c.t, "tap": tap, "sweep": sweep}), levels)
+            (json!({"bias": bias, "bias_t": c.t, "tap": tap, "sweep": sweep, "ready": ready}), levels)
         });
         out[if long { "long" } else { "short" }] = side;
         if long {

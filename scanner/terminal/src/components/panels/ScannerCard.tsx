@@ -1,7 +1,7 @@
 import { Flag } from "lucide-react";
 import type { ScanRow } from "../../types";
 
-const STAGE: Record<ScanRow["stage"], string> = { entry: "Entry", sweep: "Swept", tap: "FVG tap", bias: "Bias", none: "—" };
+const STAGE: Record<ScanRow["stage"], string> = { entry: "Entry", ready: "A+ ready", sweep: "Swept", tap: "FVG tap", bias: "Bias", none: "—" };
 
 function Row({ r, current, flagged, onPick }: { r: ScanRow; current: string; flagged: boolean; onPick: (s: string) => void }) {
   const dir = r.side === "long" ? "buy" : r.side === "short" ? "sell" : null;
@@ -22,8 +22,8 @@ export function ScannerCard({ rows, flags, current, onPick, live, engine }: {
   engine?: { status: string; loaded: number; markets: number } | null;
 }) {
   const flagged = flags.map((f) => rows.find((r) => r.symbol === f)).filter(Boolean) as ScanRow[];
-  const inPlay = rows.filter((r) => !flags.includes(r.symbol) && (r.stage === "entry" || r.stage === "sweep"));
-  const watching = rows.filter((r) => !flags.includes(r.symbol) && (r.stage === "tap" || r.stage === "bias")).slice(0, 12);
+  const inPlay = rows.filter((r) => !flags.includes(r.symbol) && (r.stage === "entry" || r.stage === "ready"));
+  const watching = rows.filter((r) => !flags.includes(r.symbol) && (r.stage === "sweep" || r.stage === "tap" || r.stage === "bias")).slice(0, 12);
   return (
     <section className="card scanner-card">
       <header className="card-head">
@@ -35,13 +35,13 @@ export function ScannerCard({ rows, flags, current, onPick, live, engine }: {
         {flagged.map((r) => <Row key={r.symbol} r={r} current={current} flagged onPick={onPick} />)}
         <div className="list-label">In play · {inPlay.length}</div>
         {inPlay.map((r) => <Row key={r.symbol} r={r} current={current} flagged={false} onPick={onPick} />)}
-        {!inPlay.length && <div className="empty small">No market has swept liquidity in its window yet.</div>}
+        {!inPlay.length && <div className="empty small">No A+ setup waiting for its IFVG right now.</div>}
         <div className="list-label">Watching · {watching.length}</div>
         {watching.map((r) => <Row key={r.symbol} r={r} current={current} flagged={false} onPick={onPick} />)}
         {!watching.length && <div className="empty small">No market has a daily bias for the next window.</div>}
       </div>
       <footer className="card-foot">
-        <span>{rows.length} markets · bias → tap → sweep → entry</span>
+        <span>{rows.length} markets · bias → 4H FVG first touch → A+ ready → entry</span>
         <span className={`live-dot-txt ${live ? "on" : ""}`}><i />{live ? "live" : "closed"}</span>
       </footer>
     </section>

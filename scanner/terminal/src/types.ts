@@ -122,7 +122,7 @@ export type AIReview = {
 
 /** The live IFVG engine (`/scanner`, `/trade/state`). */
 export type ScanEngine = { status: string; loaded: number; markets: number; last_scan: number | null; scan_ms: number | null; error: string | null };
-export type ScanRow = { symbol: string; stage: "entry" | "sweep" | "tap" | "bias" | "none"; side: "long" | "short" | null; window: string | null;
+export type ScanRow = { symbol: string; stage: "entry" | "ready" | "sweep" | "tap" | "bias" | "none"; side: "long" | "short" | null; window: string | null;
   active: boolean; t: number };
 
 

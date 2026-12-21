@@ -23,8 +23,8 @@ try:  # optional dependency (requirements.txt); without it the terminal simply o
 except ImportError:  # pragma: no cover
     Vapid01 = webpush = WebPushException = serialization = None
 
-KINDS = ("bias", "tap", "sweep", "entry", "exit", "trade", "price")
-DEFAULT_KINDS = ["sweep", "entry", "exit", "trade", "price"]
+KINDS = ("ready", "entry", "trade", "price")  # IFVG alerts: only the A+ setup waiting for its IFVG, and the entry
+DEFAULT_KINDS = ["ready", "entry", "trade", "price"]
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, user_id INTEGER, sub TEXT, kinds TEXT, created_at TEXT);
 """
@@ -37,6 +37,15 @@ class Push:
         self.vapid = None
         with closing(self._conn()) as c, c:
             c.executescript(SCHEMA)
+            # devices subscribed before 2026-12-21 had per-stage kinds (bias / tap / sweep / exit): they get "ready"
+            for r in c.execute("SELECT endpoint, kinds FROM push_subs").fetchall():
+                old = json.loads(r["kinds"] or "[]")
+                new = [k for k in old if k in KINDS]
+                legacy = any(k not in KINDS for k in old)  # only rows with the old kinds: a later opt-out sticks
+                if legacy and "ready" not in new and any(k in old for k in ("bias", "tap", "sweep", "entry")):
+                    new.insert(0, "ready")
+                if new != old:
+                    c.execute("UPDATE push_subs SET kinds=? WHERE endpoint=?", (json.dumps(new), r["endpoint"]))
         if Vapid01 is None:
             log.warning("web push off: pywebpush is not installed")
             return

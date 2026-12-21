@@ -312,9 +312,12 @@ class HelperTests(unittest.TestCase):
 WS = 1797427800  # the NY window of 16 Dec 2026 (08:30 → 12:00 New York)
 
 
-def scan_result(now, tap_t=None, sweep=False, trades=()):
+def scan_result(now, tap_t=None, sweep=False, trades=(), ready=False):
     side = {"bias": True, "bias_t": now - 86400, "tap": {"tf": "h4", "lo": 100.0, "hi": 110.0, "t": tap_t, "formed": 0} if tap_t else None,
-            "sweep": {"kind": "Asian session", "side": "low", "level": 95.0, "t": now - 60} if sweep else None}
+            "sweep": {"kind": "Asian session", "side": "low", "level": 95.0, "t": now - 60} if sweep else None,
+            "ready": {"grade": "A+", "zone": {"tf": "h4", "lo": 100.0, "hi": 110.0, "formed": 7, "tap_t": now - 600},
+                      "leg": {"t0": now - 1800, "p0": 118.0, "t1": now - 300, "p1": 104.0},
+                      "sweep": {"kind": "Asian session", "side": "low", "level": 106.0}} if ready else None}
     return {"status": {"window": {"name": "ny", "ws": WS, "we": WS + 12600, "active": True},
                        "levels": {"high": {"price": 120.0, "kind": "previous day"}, "low": {"price": 95.0, "kind": "Asian session"}},
                        "long": side, "short": {"bias": False, "bias_t": 0, "tap": None, "sweep": None}},
@@ -351,14 +354,25 @@ class LiveIFVGTests(unittest.TestCase):
         self.live.engine.results[sym] = res
         self.live._scan([sym], now)
 
-    def test_first_scan_records_quietly_then_each_new_stage_alerts_once(self):
+    def test_only_the_a_plus_setup_ready_and_the_entry_alert(self):
         now = 1797431100
         self.scan("NAS100", scan_result(now, tap_t=now - 7200), now)  # after a restart: today's bias + tap are not re-alerted
         self.assertEqual(self.events, [])
-        self.scan("NAS100", scan_result(now + 60, tap_t=now - 7200, sweep=True), now + 60)
-        self.scan("NAS100", scan_result(now + 120, tap_t=now - 7200, sweep=True), now + 120)  # nothing new
-        self.assertEqual([e["stage"] for e in self.events], ["sweep"])
-        self.assertEqual([e["stage"] for e in self.live.events()], ["sweep"])  # quiet ones stay out of the feed
+        self.scan("NAS100", scan_result(now + 60, tap_t=now - 7200, sweep=True), now + 60)  # a sweep alone: recorded silently
+        self.scan("NAS100", scan_result(now + 120, tap_t=now - 7200, sweep=True, ready=True), now + 120)
+        self.scan("NAS100", scan_result(now + 120, tap_t=now - 7200, sweep=True, ready=True), now + 180)  # nothing new
+        self.assertEqual([e["stage"] for e in self.events], ["ready"])
+        self.assertIn("NAS100 · A+ long setup ready — wait for the IFVG", self.events[0]["title"])
+        self.assertIn("H4 bullish FVG 100–110 first touched", self.events[0]["body"])
+        self.assertEqual([e["stage"] for e in self.live.events()], ["ready"])  # quiet ones stay out of the feed
+        tr = {"dir": "long", "t_entry": now + 240, "entry": 105.0, "stop": 100.0, "target": 115.0, "outcome": "open", "r": 0, "exit": 105.0,
+              "t_exit": 0, "ev": {}}
+        self.live.state.clear()
+        self.scan("EURUSD", scan_result(now + 240, trades=[tr], ready=True), now + 270)  # taken: no "ready" for it any more
+        self.assertNotIn("ready", [e["stage"] for e in self.events if e["symbol"] == "EURUSD"])
+        done = {**tr, "outcome": "stop", "t_exit": now + 600, "r": -1.0, "exit": 100.0}
+        self.scan("EURUSD", scan_result(now + 700, trades=[done], ready=True), now + 700)  # closed: the board must not show it again
+        self.assertEqual(next(b["stage"] for b in self.live.board() if b["symbol"] == "EURUSD"), "bias")
 
     def test_an_entry_alerts_and_goes_to_the_desk_in_auto_mode_and_exits_follow(self):
         now = 1797431100
@@ -370,8 +384,7 @@ class LiveIFVGTests(unittest.TestCase):
         self.assertEqual((sig["id"], sig["stop"], sig["target"]), (f"ifvg:EURUSD:long:{now}", 100.0, 115.0))
         self.assertEqual(self.live.executor.get_nowait(), sig["id"])
         self.scan("EURUSD", scan_result(now, trades=[{**tr, "outcome": "target", "t_exit": now + 600, "r": 1.9, "exit": 115.0}]), now + 660)
-        self.assertEqual(self.events[-1]["stage"], "exit")
-        self.assertIn("target hit (+1.90R)", self.events[-1]["title"])
+        self.assertEqual([e["stage"] for e in self.events], ["entry"])  # the engine's exit is recorded silently
         old = {**tr, "t_entry": now - 3600}  # an entry the engine only finds late is not traded
         self.scan("EURUSD", scan_result(now, trades=[old]), now + 30)
         self.assertEqual(self.desk.add_signal.call_count, 1)

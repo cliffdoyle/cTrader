@@ -47,7 +47,8 @@ HISTORY_DAYS = {"d1": 160, "h4": 90, "h1": 48, "m5": 20, "m1": 3}  # loaded at s
 # The markets the user trades (2026-12-21): the three US indices, gold and every forex pair.
 MARKETS = ["NAS100", "US500", "US30", "XAUUSD", *(s for s, c in M4H_SYMBOLS.items() if c["class"] == "fx")]
 REFRESH_DAYS = {"d1": 3, "h4": 2, "h1": 1, "m5": 1}  # re-read from the broker every hour (and after a reconnect)
-STAGES = ("bias", "tap", "sweep", "entry", "exit")
+STAGES = ("bias", "tap", "sweep", "ready", "entry", "exit")
+ALERT_STAGES = ("ready", "entry")  # what reaches the alert feed and phones (user, 2026-12-21)
 FRESH_S = 300    # an entry is only acted on this soon after its candle closed (a 5m trigger is seen when its 5m closes)
 EXPIRE_S = 600   # signals awaiting approval expire
 SIDE = {"long": "buy", "short": "sell"}
@@ -104,6 +105,11 @@ def ny(t):
     return datetime.fromtimestamp(t, news.NY).strftime("%H:%M")
 
 
+def taken(res, side, w):
+    """The engine already traded this side in this window (its "ready" setup is used up)."""
+    return any(t["dir"] == side and t["t_entry"] >= w.get("ws", 0) for t in res.get("trades") or [])
+
+
 def derive(sym, res, now):
     """The events (dicts with a unique key) in one market's scan result."""
     out = []
@@ -130,6 +136,16 @@ def derive(sym, res, now):
                         "title": f"{sym} · {sw['kind']} {sw['side']} swept ({side})",
                         "body": f"{sw['kind'].capitalize()} {sw['side']} {fmt(sw['level'])} taken by the candle closing {ny(sw['t'])} NY — now the inversion trigger.",
                         "data": sw})
+        rd = s.get("ready")
+        if rd and w.get("active") and not taken(res, side, w):
+            z, leg, swp = rd["zone"], rd["leg"], rd.get("sweep")
+            zname = f"{z['tf'].upper()} {'bullish' if side == 'long' else 'bearish'} FVG {fmt(z['lo'])}–{fmt(z['hi'])}"
+            out.append({"key": f"{k}|ready|{z['tf']}|{z['formed']}", "stage": "ready", "side": side,
+                        "title": f"{sym} · {rd['grade']} {side} setup ready — wait for the IFVG",
+                        "body": f"{zname} first touched {ny(z['tap_t'])} NY by the leg {fmt(leg['p0'])} → {fmt(leg['p1'])}; zone holding"
+                                + (f"; swept {swp['kind']} {swp['side']} {fmt(swp['level'])}" if swp else "")
+                                + f". Watch 1–5m for the inversion; stop beyond {fmt(leg['p1'])}.",
+                        "data": rd})
     for tr in res.get("trades") or []:
         k = f"{sym}|{tr['dir']}|{tr['t_entry']}"
         rr = abs(tr["target"] - tr["entry"]) / max(abs(tr["entry"] - tr["stop"]), 1e-12)
@@ -298,7 +314,8 @@ class LiveIFVG:
             first = sym not in self.scanned
             self.scanned.add(sym)
             for ev in derive(sym, r, now):
-                self._event(sym, ev, quiet=first and ev["stage"] != "entry")
+                # only the A+ setup waiting for its IFVG and the entry notify; the other stages are recorded silently
+                self._event(sym, ev, quiet=ev["stage"] not in ALERT_STAGES or (first and ev["stage"] != "entry"))
 
     def _event(self, sym, ev, quiet=False):
         with closing(self._conn()) as c, c:
@@ -396,7 +413,7 @@ class LiveIFVG:
 
     def board(self):
         """Every market's playbook stage now (for the scanner card): furthest stage reached per market."""
-        rank = {"none": 0, "bias": 1, "tap": 2, "sweep": 3, "entry": 4}
+        rank = {"none": 0, "bias": 1, "tap": 2, "sweep": 3, "ready": 4, "entry": 5}
         out = []
         for sym in self.markets:
             r = self.state.get(sym)
@@ -409,7 +426,8 @@ class LiveIFVG:
                 s = st.get(side) or {}
                 if not s.get("bias"):
                     continue
-                stage = "sweep" if s.get("sweep") and s["sweep"].get("kind") and w.get("active") else "tap" if s.get("tap") else "bias"
+                stage = ("ready" if s.get("ready") and w.get("active") and not taken(r, side, w) else
+                         "sweep" if s.get("sweep") and s["sweep"].get("kind") and w.get("active") else "tap" if s.get("tap") else "bias")
                 if rank[stage] > rank[best["stage"]]:
                     best = {"stage": stage, "side": side}
             if any(t["outcome"] == "open" for t in r.get("trades") or []):
