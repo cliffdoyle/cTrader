@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from . import news
 from .backtests import find_engine
 from .config import M4H_SYMBOLS
+from .trading import trading_day
 
 log = logging.getLogger("ictscan.ifvg")
 
@@ -147,7 +148,8 @@ class LiveIFVG:
         self.engine = None
         self.q = queue.Queue()
         self.state = {}        # symbol → latest scan result (+ "t")
-        self.day_open = {}     # symbol → today's daily open (broker daily candle)
+        self.day_open = {}     # symbol → today's open (first minute after 17:00 New York)
+        self.day_t = {}        # symbol → the trading day day_open belongs to
         self.last_close = {}   # symbol → last closed 1m close
         self.scanned = set()   # markets scanned since start (their first scan only records, it does not alert)
         self.info = {"status": "starting", "loaded": 0, "markets": len(self.markets), "last_scan": None, "scan_ms": None, "error": None}
@@ -218,12 +220,17 @@ class LiveIFVG:
         if not rows:
             return
         self.engine.call({"op": "bars", "symbol": sym, "tf": tf, "rows": rows})
-        if tf == "d1":
-            last = rows[-1]
-            if last[0] + 86400 > time.time():
-                self.day_open[sym] = last[1]
         if tf == "m1":
             self.last_close[sym] = rows[-1][4]
+            ds = trading_day()
+            first = next((r for r in rows if r[0] >= ds), None)
+            if first and self.day_t.get(sym) != ds:  # the day's open = its first minute (the broker's forming daily candle is
+                self.day_open[sym], self.day_t[sym] = first[1], ds  # not always served at the start of the week)
+
+    def _day_tick(self, sym, b):
+        ds = trading_day(b["t"])
+        if b["t"] >= ds and self.day_t.get(sym) != ds:
+            self.day_open[sym], self.day_t[sym] = b["o"], ds
 
     # --- live loop ---
     def _on_bar(self, sym, bar):
@@ -261,6 +268,7 @@ class LiveIFVG:
             for sym, b in bars:
                 self.engine.call({"op": "m1", "symbol": sym, "bar": [b["t"], b["o"], b["h"], b["l"], b["c"], b["v"]]})
                 self.last_close[sym] = b["c"]
+                self._day_tick(sym, b)
                 if sym not in syms:
                     syms.append(sym)
             self._scan(syms, max(b["t"] for _, b in bars) + 60)

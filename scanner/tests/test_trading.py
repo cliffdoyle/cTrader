@@ -339,6 +339,15 @@ class LiveIFVGTests(unittest.TestCase):
         self.assertEqual(a["checklist"][3]["highlight"]["type"], "position")
         self.assertEqual([(r["symbol"], r["stage"]) for r in self.live.board()], [("NAS100", "entry"), ("EURUSD", "tap")])
 
+    def test_the_day_open_is_the_first_minute_after_17_new_york(self):
+        from ictscan.trading import trading_day
+        ds = trading_day(1797431100)
+        self.live._day_tick("NAS100", {"t": ds - 60, "o": 1.0})
+        self.assertNotEqual(self.live.day_t["NAS100"], ds)  # a minute of the previous trading day
+        self.live._day_tick("NAS100", {"t": ds + 120, "o": 2.0})
+        self.live._day_tick("NAS100", {"t": ds + 180, "o": 3.0})
+        self.assertEqual(self.live.day_open["NAS100"], 2.0)
+
     def test_the_rust_daemon_answers(self):
         from ictscan.backtests import find_engine
         from ictscan.ifvg_live import PARAMS, Engine
