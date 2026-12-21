@@ -99,6 +99,8 @@ function Guide({ ref, strat, open, onToggle }: { ref: React.Ref<HTMLElement>; st
 /* ---------- list + new backtest ---------- */
 function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: SymbolInfo[]; onStarted: (id: string) => void }) {
   const defaultsOf = (s: BtStrategy) => Object.fromEntries(Object.entries(s.params).map(([k, p]) => [k, p.default])) as Record<string, number | boolean | string>;
+  // a strategy the live engine trades opens on the live rule; its plain defaults stay one click away
+  const startParams = (k: string) => ({ ...defaultsOf(meta.strategies[k]), ...(meta.presets?.[k]?.live || {}) });
   const [form, setForm] = useState({
     name: "", strategy: "fib75", symbols: PRESETS["Fib portfolio (8)"], tf: "h1", start: "2020-01-01",
     end: new Date().toISOString().slice(0, 10), split: "2024-01-01", risk_pct: 1, mc_runs: 10000,
@@ -113,8 +115,10 @@ function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: Symb
   };
   const pickStrategy = (k: string) => {
     const s = meta.strategies[k];
-    setForm({ ...form, strategy: k, params: defaultsOf(s), ...(s.defaults || {}) });
+    setForm({ ...form, strategy: k, params: startParams(k), ...(s.defaults || {}) });
   };
+  const live = meta.presets?.[form.strategy]?.live;
+  const isLive = !!live && Object.entries(live).every(([k, v]) => form.params[k] === v);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const toggle = (s: string) => setForm({ ...form, symbols: form.symbols.includes(s) ? form.symbols.filter((x) => x !== s) : [...form.symbols, s] });
@@ -180,7 +184,16 @@ function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: Symb
           </div>
         </div>
         <div className="col">
-          <div className="field"><span>Strategy settings <Help text="Hover or tap the ⓘ next to each setting, or read the guide below the form." side="right" /></span></div>
+          <div className="field"><span>Strategy settings <Help text="Hover or tap the ⓘ next to each setting, or read the guide below the form." side="right" /></span>
+            {live && (
+              <div className="chips">
+                <button className={`chip-btn ${isLive ? "on" : "preset"}`} onClick={() => setForm({ ...form, params: startParams(form.strategy) })}>
+                  {isLive ? "✓ Live rule (what the engine trades)" : "Reset to the live rule"}
+                </button>
+                <button className="chip-btn" onClick={() => setForm({ ...form, params: defaultsOf(strat) })}>Original playbook</button>
+              </div>
+            )}
+          </div>
           <div className="params">
             {Object.entries(strat.params).map(([k, p]) => (
               <label key={k} className={`param ${p.type === "bool" ? "bool" : ""}`}>

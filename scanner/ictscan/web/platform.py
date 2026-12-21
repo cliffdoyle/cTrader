@@ -25,7 +25,7 @@ from ..chartdata import TF_SEC
 from ..shots import SIZES as SHOT_SIZES, Shots
 from ..lab import Lab
 from ..config import ALERT_SETUPS, DASH_PASSWORD, DASH_USER, M4H_SYMBOLS, SYMBOLS
-from ..ifvg_live import LiveIFVG
+from ..ifvg_live import PARAMS as IFVG_LIVE_PARAMS, LiveIFVG
 from ..push import DEFAULT_KINDS as DEFAULT_PUSH, KINDS as PUSH_KINDS, Push
 from ..trading import TradeDesk
 from .ai_lab_api import add_ai_lab_routes
@@ -410,7 +410,9 @@ def create_router(store, scanner, accounts: Accounts, charts):
     @r.get("/backtests/meta")
     def backtest_meta(request: Request):
         need(request)
-        return {"strategies": STRATEGIES, "timeframes": list(BT_TFS), "engine": bool(find_engine())}
+        live_rule = {k: v for k, v in IFVG_LIVE_PARAMS.items() if k in STRATEGIES["ifvg"]["params"]}
+        return {"strategies": STRATEGIES, "timeframes": list(BT_TFS), "engine": bool(find_engine()),
+                "presets": {"ifvg": {"live": live_rule}}}
 
     @r.get("/backtests")
     def backtest_list(request: Request):

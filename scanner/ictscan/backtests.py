@@ -180,10 +180,12 @@ STRATEGIES = {
         },
     },
     "ifvg": {
-        "name": "NAS100 IFVG Playbook (bias → level → sweep → trigger)",
-        "about": "The NAS100 Inverse FVG Playbook: in the Asian or NY-morning window, with the daily bias, after price taps a "
-                 "1H/4H/daily FVG and sweeps a marked high or low, a 5m candle closing through the last FVG of the leg → "
-                 "entry; stop beyond that candle, target the nearest untaken 1H swing ≥ 1.5R. Max 2 trades a day.",
+        "name": "IFVG (daily bias → 4H FVG → sweep → 1–5m inversion)",
+        "about": "The IFVG strategy. The form opens on the live rule the engine trades: in the NY morning, with the daily "
+                 "bias, the manipulation leg makes the first touch of an obvious, unmitigated 4H FVG (≥ 1× its ATR) and "
+                 "sweeps liquidity (A+), the zone holds, and the highest 1–5m FVG of that leg is inverted → entry; stop "
+                 "beyond the leg (≥ 2× 5m ATR), target 1H liquidity ≥ 2R. \"Original playbook\" = the first version "
+                 "(Asian + NY, 1H/4H/D levels, 5m trigger, 1.5R).",
         "guide": [
             "Window: only the Asian (20:00–00:00) or NY morning (08:30–12:00) session, New York time. A setup not "
             "triggered by the end of its window is dropped. No entries for 30 min after CPI / NFP (08:30).",
@@ -200,12 +202,14 @@ STRATEGIES = {
             "away, placed on that candle's body — if none, no trade. One position at a time; max 2 trades a day; stop "
             "for the day after a win or 2 losses. Exits checked on 5m.",
         ],
-        "tested": "NAS100 2020→2026: playbook as written −0.08R/trade (633 trades, 20% wins); with the stop beyond the "
+        "tested": "Live rule (NAS100, XAUUSD, US30, US500 2020→2026): 94 trades, 36% wins, +0.61R/trade, PF 1.92 (2020–23 "
+                  "+0.41, 2024→ +0.77), every market positive; without the 4H FVG size rule 471 trades +0.18R. Original "
+                  "playbook, NAS100 2020→2026: −0.08R/trade (633 trades, 20% wins); with the stop beyond the "
                   "leg +0.12R (540 trades, in sample +0.07 / out of sample +0.19, max DD 47R); highest-FVG 1–5m trigger + leg stop "
                   "+0.124R (674 trades, +0.131 / +0.114, max DD 37.5R). Bias and the level tap "
                   "both matter (off: −0.24R / −0.12R). Not modelled: the NQ1! check of Asian sweeps.",
         "tfs": {"d1": 60, "h4": 40, "h1": 20, "m5": 0},
-        "tf_label": "D1 bias · 1H/4H/D1 levels · 5m trigger",
+        "tf_label": "D1 bias · 4H (1H/D1) FVG levels · 1–5m trigger",
         "defaults": {"symbols": ["NAS100"], "start": "2020-01-01", "split": "2024-01-01"},
         "params": {
             "windows": {"label": "Trading windows", "type": "choice", "default": "both", "choices": ["both", "asian", "ny", "all"],

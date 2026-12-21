@@ -190,4 +190,6 @@ export type BtStrategy = {
   /** multi-timeframe strategies: timeframe → warm-up days (the last one is the fill timeframe) */
   tfs?: Record<string, number>; tf_label?: string; defaults?: { symbols: string[]; start: string; split: string };
 };
-export type BtMeta = { strategies: Record<string, BtStrategy>; timeframes: string[]; engine: boolean };
+export type BtMeta = { strategies: Record<string, BtStrategy>; timeframes: string[]; engine: boolean;
+  /** per strategy: named parameter sets ("live" = the rule the live engine trades) */
+  presets?: Record<string, Record<string, Record<string, number | boolean | string>>> };
