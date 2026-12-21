@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { CalendarSearch, Camera, ClipboardCopy, Layers as LayersIcon, Loader2, Maximize2, Minimize2, Sparkles } from "lucide-react";
 import { api } from "../../api";
 import type { Bar, Highlight, PriceAlert, Quote, SymbolInfo, TF } from "../../types";
-import { TF_SEC, fmtPrice, nyLocalToUnix, nyZoneTag } from "../../lib/time";
+import { TF_SEC, ZONES, fmtPrice, nyLocalToUnix, zoneSteps, zoneTag } from "../../lib/time";
 import { liveBar, reconcile } from "../../lib/liveBars";
 import { useLiveQuote } from "../../lib/useQuotes";
 import { ema } from "../../lib/indicators";
@@ -132,7 +132,8 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
   const [sess, setSess] = useState<SessionsSettings>(() => loadJson("nova.sess", SESS_DEFAULT));
   const setWin = (k: number, p: Partial<SessionsSettings["wins"][number]>) => setSess({ ...sess, wins: sess.wins.map((w, j) => (j === k ? { ...w, ...p } : w)) });
   const [view, setView] = useState<View>(() => loadJson("nova.view", VIEW_DEFAULT));
-  const [menu, setMenu] = useState<"ind" | "style" | "goto" | null>(null);
+  const [menu, setMenu] = useState<"ind" | "style" | "goto" | "tz" | null>(null);
+  const [tz, setTz] = useState(() => localStorage.getItem("nova.tz") || "exchange");
   const [gotoVal, setGotoVal] = useState("");
   const [full, setFull] = useState(false);
   const [auto, setAuto] = useState(true);
@@ -480,6 +481,28 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
     chartRef.current?.setDark(theme === "dark");
     relayer();
   }, [theme, relayer]);
+  useEffect(() => {
+    localStorage.setItem("nova.tz", tz);
+    let steps: [number, number][] = [];
+    try {
+      steps = tz === "exchange" ? [] : zoneSteps(tz);
+    } catch {
+      steps = []; // a zone this browser does not know: New York
+    }
+    chartRef.current?.setTz(steps);
+    schedule();
+  }, [tz, ready, schedule]);
+  // the forming candle's countdown under the price tag (TradingView style)
+  useEffect(() => {
+    if (!ready) return;
+    const tick = () => {
+      chartRef.current?.setNow(Date.now() / 1000);
+      schedule();
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [ready, schedule]);
   useEffect(relayer, [alerts, highlight, relayer]);
 
   // live forming candle from the quote stream
@@ -869,7 +892,20 @@ export function NovaChartPanel({ sym, tf, setTf, quote: polled, highlight, onSel
             onAlert={onAlertAt} onTree={() => setTree(true)} onHideAll={() => setHideAll((v) => !v)}
             onResetView={() => { chartRef.current?.resetView(); schedule(); }} onAutoScale={() => { chartRef.current?.resetScale(); schedule(); }} />
         )}
-        <span className="tz-tag" title="Times in New York; trading day 17:00 → 17:00 NY">{nyZoneTag()}</span>
+        <div className="dropdown tz-pick">
+          <button className="tz-tag" title="Chart time zone (the trading day stays 17:00 → 17:00 New York)"
+            onClick={() => setMenu(menu === "tz" ? null : "tz")}>{zoneTag(tz)}</button>
+          {menu === "tz" && (
+            <div className="menu tz-menu" onMouseLeave={() => setMenu(null)}>
+              <div className="menu-title">Time zone</div>
+              {ZONES.map(([z, label]) => (
+                <button key={z} className={`menu-item ${tz === z ? "on" : ""}`} onClick={() => { setTz(z); setMenu(null); }}>
+                  <span className="grow">{label}</span><span className="muted small">{zoneTag(z)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="chart-foot">

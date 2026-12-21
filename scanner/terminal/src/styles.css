@@ -145,6 +145,11 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .chart-card { position: relative; flex: 1; min-height: 0; border-radius: var(--r); background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-md); overflow: hidden; }
 .chart-el { position: absolute; inset: 4px 0 0 4px; }
 .tz-tag { position: absolute; right: 10px; bottom: 6px; z-index: 2; font-size: 10px; font-weight: 600; color: var(--muted); background: var(--sunk); border-radius: 6px; padding: 1px 6px; pointer-events: none; }
+.dropdown.tz-pick { position: absolute; right: 10px; bottom: 6px; z-index: 5; }
+.tz-pick .tz-tag { position: static; pointer-events: auto; cursor: pointer; }
+.tz-pick .tz-tag:hover { color: var(--text); }
+.menu.tz-menu { top: auto; bottom: calc(100% + 6px); left: auto; right: 0; max-height: 340px; overflow-y: auto; }
+.tz-menu .menu-item { white-space: nowrap; text-align: left; }
 .legend { position: absolute; z-index: 3; top: 10px; left: 14px; display: flex; align-items: center; gap: 8px; pointer-events: none; font-size: 11.5px; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
 .legend-sym { font-weight: 700; }
 .legend-tf { color: var(--muted); }

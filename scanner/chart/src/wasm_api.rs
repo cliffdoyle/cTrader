@@ -112,6 +112,19 @@ pub unsafe extern "C" fn nc_set_flags(c: *mut Chart, session_breaks: u32, legend
     (*c).show_last = show_last != 0;
 }
 
+/// Display time zone: `n` (from unix time, UTC offset s) pairs, oldest first; n = 0 → New York.
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_tz(c: *mut Chart, ptr: *const f64, n: usize) {
+    let raw = if n == 0 { &[][..] } else { std::slice::from_raw_parts(ptr, n * 2) };
+    (*c).tz = raw.chunks_exact(2).map(|r| (r[0] as i64, r[1] as i64)).collect();
+}
+
+/// Unix time now for the forming candle's countdown (≤ 0 hides it).
+#[no_mangle]
+pub unsafe extern "C" fn nc_set_now(c: *mut Chart, now: f64) {
+    (*c).now = (now > 0.0).then_some(now as i64);
+}
+
 /// Bar the drawn legend describes; −1 = the last bar.
 #[no_mangle]
 pub unsafe extern "C" fn nc_set_hover(c: *mut Chart, i: i32) {

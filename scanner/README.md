@@ -185,7 +185,12 @@ Axis-aligned shapes are written straight into the RGBA buffer (tiny-skia's gener
   close, EMA and volume values); go to date (New York time, loads older history as needed); older history loads
   when scrolling to the left edge (1,500 bars per request); live forming candle from the open market's quote stream
   (`useLiveQuote`; the 1 s poll is the fallback) with the server's tick-exact 1-minute high/low (`lib/liveBars.ts`), and
-  every 20 s the broker's newest 3 candles replace / widen ours (`reconcile`); PNG download
+  every 20 s the broker's newest 3 candles replace / widen ours (`reconcile`). The Open API serves closed candles
+  only, so `/bars` (newest page) ends with the forming candle built on the server (`ChartData.forming`: closed lower-
+  timeframe candles since it opened, d1/h4 ← h1 ← m1, plus the broker's live minute) — it opens where it really opened
+  instead of at the first tick the page saw. Countdown to the candle's close under the last-price tag; time-zone picker
+  in the corner (`nova.tz`: Exchange = New York or a city zone; only the clock changes, the trading day stays 17:00 →
+  17:00 New York; offsets come from the browser's `Intl` as steps for the Rust renderer). PNG download
   and copy-to-clipboard with the legend drawn in; full screen. Settings in `localStorage` (`nova.view`, `nova.ind`).
   Panes never take more than half the chart height; on screens ≤ 900 px the chart keeps at least 360 px.
 - **Phase 2 — drawing tools on Nova (2026-12-20).** Trend line, ray, extended line, arrow, horizontal line / ray,

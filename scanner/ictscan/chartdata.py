@@ -21,6 +21,9 @@ NY = ZoneInfo("America/New_York")
 TF_SEC = {"m1": 60, "m5": 300, "m15": 900, "m30": 1800, "h1": 3600, "h4": 14400, "d1": 86400, "w1": 604800}
 MAX_BARS = 2000
 LATEST_TTL = 15  # seconds between refreshes of the newest bars per (symbol, tf)
+# The Open API serves closed candles only; the forming one is built from the closed candles of this lower timeframe
+# since it opened plus that timeframe's own forming candle (down to the live minute).
+SUB_TF = {"m5": "m1", "m15": "m1", "m30": "m1", "h1": "m1", "h4": "h1", "d1": "h1", "w1": "d1"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS candles (symbol TEXT, tf TEXT, t INTEGER, o REAL, h REAL, l REAL, c REAL, v REAL,
@@ -86,7 +89,8 @@ class ChartData:
         return int(self.fresh[(sym, tf)]) if self.online and (sym, tf) in self.fresh else None
 
     def bars(self, sym, tf, n=500, before=None):
-        """Up to `n` candles (oldest first) opening before `before` (unix seconds; None = newest)."""
+        """Up to `n` candles (oldest first) opening before `before` (unix seconds; None = newest, with the candle
+        forming now)."""
         n = max(1, min(int(n), MAX_BARS))
         if self.online:
             try:
@@ -94,7 +98,13 @@ class ChartData:
                     if before is None:
                         self._sync_latest(sym, tf, n)
                     self._sync_older(sym, tf, n, before)
-                return self._cached(sym, tf, n, before)
+                rows = self._cached(sym, tf, n, before)
+                if before is None and (cur := self.forming(sym, tf)):
+                    if rows and rows[-1]["t"] == cur["t"]:
+                        rows[-1] = cur
+                    elif not rows or rows[-1]["t"] < cur["t"]:
+                        rows = rows[-(n - 1):] + [cur] if n > 1 else [cur]
+                return rows
             except Exception as e:  # noqa: BLE001 — fall back to the scanner's stored bars
                 log.warning("chart history %s %s: %s", sym, tf, e)
                 rows = self._cached(sym, tf, n, before)
@@ -104,6 +114,36 @@ class ChartData:
         if not rows and self.hist is not None:
             rows = self._from_store(sym, tf, n, before, self.hist)
         return rows
+
+    def forming(self, sym, tf, now=None):
+        """The `tf` candle forming now ({t, o, h, l, c, v}; None when nothing traded in it yet): the closed candles of
+        the next lower timeframe since it opened plus that timeframe's forming candle, down to the live minute."""
+        now = int(now or time.time())
+        start = bucket(now, tf)
+        if tf == "m1":
+            get = getattr(self.client, "forming_m1", None)
+            b = get(sym) if get else None
+            return dict(b) if b and b["t"] == start else None
+        sub = SUB_TF[tf]
+        sub_start = bucket(now, sub)
+        if sub_start > start:
+            with self._lock(sym, sub):
+                with closing(self._conn()) as c:
+                    last = c.execute("SELECT MAX(t) FROM candles WHERE symbol=? AND tf=?", (sym, sub)).fetchone()[0]
+                # the sub-candle that just closed must be in: refetch sooner than the usual TTL until it is
+                behind = last is None or last < sub_start - TF_SEC[sub]
+                self._sync_latest(sym, sub, (sub_start - start) // TF_SEC[sub] + 2, ttl=2 if behind else LATEST_TTL)
+            with closing(self._conn()) as c:
+                parts = [dict(r) for r in c.execute("SELECT t,o,h,l,c,v FROM candles WHERE symbol=? AND tf=? AND t>=? AND t<? ORDER BY t",
+                                                    (sym, sub, start, sub_start))]
+        else:
+            parts = []
+        if (cur := self.forming(sym, sub, now)) and cur["t"] >= start:
+            parts.append(cur)
+        if not parts:
+            return None
+        return {"t": start, "o": parts[0]["o"], "h": max(p["h"] for p in parts), "l": min(p["l"] for p in parts),
+                "c": parts[-1]["c"], "v": sum(p.get("v") or 0 for p in parts)}
 
     # --- Open API cache ---
     def _cached(self, sym, tf, n, before):
@@ -132,8 +172,8 @@ class ChartData:
         sec = TF_SEC[tf]
         return int(count * sec * (1.0 if tf in ("d1", "w1") else 1.45) * (1.5 if tf == "d1" else 1)) + 4 * 86400
 
-    def _sync_latest(self, sym, tf, n):
-        if time.time() - self.fresh.get((sym, tf), 0) < LATEST_TTL:
+    def _sync_latest(self, sym, tf, n, ttl=LATEST_TTL):
+        if time.time() - self.fresh.get((sym, tf), 0) < ttl:
             return
         now = int(time.time())
         with closing(self._conn()) as c:

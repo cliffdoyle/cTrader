@@ -11,6 +11,10 @@ Append new verified facts here (newest at the bottom of each section). Include t
 - 2026-10-17: Capabilities: `tools`, `resources` (subscribe). `resources/list` returns empty; `resources/templates/list` is not implemented (-32601).
 
 ## Data
+- 2026-12-21: **Open API GetTrendbars returns closed candles only** (verified: EURCAD h4 at 07:40 NY ended with the
+  01:00 NY candle; d1 never includes the forming day). The Nova chart therefore showed a gap: the forming candle was
+  born at the first tick the page saw. Fix: `ChartData.forming` builds it server-side (h4/d1 ← h1 ← m1 + live
+  `live_tb` minute). TradingView's EURCAD is ICE indicative data, so small OHLC differences vs Pepperstone are normal.
 - 2026-12-21: **Live engine load on the droplet (1 vCPU, 2 GB):** first boot ~7.5 min (one-time catch-up of months-old
   1m/5m gaps in chart.db at 4 history requests/s); warm boot ~80 s (CPU ~95 % for ~20 s); steady state ~5–8 % CPU, spikes
   ~15 % on the minute scan (46 markets ≈ 220 ms), container 90–125 MB of 640 MB. No need to cut markets for load.

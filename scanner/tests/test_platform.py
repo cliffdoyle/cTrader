@@ -54,6 +54,43 @@ class CandleAlignmentTests(unittest.TestCase):
         out = resample(rows, "h4")
         self.assertEqual([(b["o"], b["h"], b["l"], b["c"]) for b in out], [(0, 5, -1, 4), (4, 6, 3, 5)])
 
+    def test_the_newest_bars_end_with_the_forming_candle(self):
+        """The Open API serves closed candles only: the chart's forming 4H / D candle is built from the closed 1H and
+        1m candles since it opened plus the live minute, so it opens where it really opened."""
+        from ictscan.chartdata import TF_SEC, ChartData, bucket, resample
+        now = int(datetime.fromisoformat("2026-12-21T12:42:05+00:00").timestamp())  # Mon 07:42:05 NY
+        t0 = now - 20 * 3600
+        m1 = [{"t": t, "o": 1 + k * 1e-4, "h": 1 + k * 1e-4 + (3e-4 if k % 7 else 9e-4), "l": 1 + k * 1e-4 - 2e-4,
+               "c": 1 + (k + 1) * 1e-4, "v": 1} for k, t in enumerate(range(t0 // 60 * 60, now // 60 * 60 + 60, 60))]
+        m1[-2]["h"] = 9.0  # the minute that closes between two requests 15 s apart
+        clock = [now - 10]
+
+        class Client:
+            def ensure_connected(self):
+                pass
+
+            def trendbars(self, sym, tf, start, end):
+                closed = [b for b in resample([r for r in m1 if r["t"] + 60 <= clock[0]], tf) if b["t"] + TF_SEC[tf] <= clock[0]]
+                return [{"timestamp": datetime.fromtimestamp(b["t"], timezone.utc).isoformat(), "open": b["o"], "high": b["h"],
+                         "low": b["l"], "close": b["c"], "volume": b["v"]}
+                        for b in closed if start.timestamp() <= b["t"] <= end.timestamp()]
+
+            def forming_m1(self, sym):
+                return next(dict(r) for r in m1 if r["t"] == clock[0] // 60 * 60)
+
+        with tempfile.TemporaryDirectory() as d, mock.patch("ictscan.chartdata.time.time", side_effect=lambda: clock[0]):
+            charts = ChartData(Path(d) / "chart.db", store=None, client=Client())
+            charts.bars("EURCAD", "h1", n=5)  # 12:41:55: the 1m cache now ends at 12:40
+            clock[0] = now
+            for tf in ("h1", "h4", "d1", "m5"):
+                want = [b for b in resample(m1, tf) if b["t"] == bucket(now, tf)][0]
+                got = charts.bars("EURCAD", tf, n=5)
+                self.assertEqual(got[-1]["t"], want["t"], tf)
+                for k in "ohlc":
+                    self.assertAlmostEqual(got[-1][k], want[k], places=9, msg=f"{tf} {k}")
+                self.assertEqual(got[-2]["t"], want["t"] - TF_SEC[tf], tf)  # the closed candle before it, from the broker
+            self.assertIsNone(charts.forming("EURCAD", "h4", now + 4 * 86400))  # nothing traded in that candle
+
 
 class AlertAndBacktestTests(unittest.TestCase):
     def test_alert_conditions(self):

@@ -24,6 +24,8 @@ type Exports = {
   nc_set_style(c: number, style: number): void;
   nc_set_scale(c: number, mode: number, inverted: number): void;
   nc_set_flags(c: number, sessions: number, legend: number, showLast: number): void;
+  nc_set_tz(c: number, p: number, n: number): void;
+  nc_set_now(c: number, now: number): void;
   nc_set_hover(c: number, i: number): void;
   nc_stretch_price(c: number, dy: number): void;
   nc_pan_price(c: number, dy: number): void;
@@ -226,6 +228,18 @@ export class NovaChart {
   }
   setFlags(sessions: boolean, legend: boolean, showLast = true) {
     this.x.nc_set_flags(this.c, sessions ? 1 : 0, legend ? 1 : 0, showLast ? 1 : 0);
+  }
+  /** Display time zone as (from unix time, UTC offset s) steps; [] = New York (the trading-day clock). */
+  setTz(steps: [number, number][]) {
+    const n = steps.length, bytes = Math.max(8, n * 16);
+    const p = this.x.nc_alloc(bytes);
+    new Float64Array(this.x.memory.buffer, p, n * 2).set(steps.flat());
+    this.x.nc_set_tz(this.c, p, n);
+    this.x.nc_dealloc(p, bytes);
+  }
+  /** Unix time now: the forming candle's countdown under the price tag (0 hides it). */
+  setNow(t: number) {
+    this.x.nc_set_now(this.c, t);
   }
   setHover(i: number | null) {
     this.x.nc_set_hover(this.c, i ?? -1);

@@ -74,6 +74,63 @@ export function crossLabel(shifted: number, daily: boolean): string {
 /** "UTC-5" / "UTC-4" for New York right now. */
 export const nyZoneTag = () => `UTC${nyOffset(Date.now() / 1000) / 3600}`;
 
+/** Chart time zones (TradingView-style list); "exchange" = New York, the broker's trading-day clock. */
+export const ZONES: [string, string][] = [
+  ["exchange", "Exchange (New York)"], ["UTC", "UTC"],
+  ["America/Los_Angeles", "Los Angeles"], ["America/Chicago", "Chicago"], ["America/New_York", "New York"],
+  ["America/Toronto", "Toronto"], ["America/Sao_Paulo", "São Paulo"], ["Europe/London", "London"], ["Europe/Berlin", "Berlin"],
+  ["Europe/Zurich", "Zurich"], ["Africa/Lagos", "Lagos"], ["Africa/Johannesburg", "Johannesburg"], ["Europe/Athens", "Athens"],
+  ["Africa/Nairobi", "Nairobi"], ["Europe/Moscow", "Moscow"], ["Asia/Dubai", "Dubai"], ["Asia/Kolkata", "Kolkata"],
+  ["Asia/Singapore", "Singapore"], ["Asia/Hong_Kong", "Hong Kong"], ["Asia/Tokyo", "Tokyo"], ["Australia/Sydney", "Sydney"],
+  ["Pacific/Auckland", "Auckland"],
+];
+
+const zoneParts = new Map<string, Intl.DateTimeFormat>();
+/** UTC offset in seconds of IANA `zone` at unix time `t`. */
+export function zoneOffset(zone: string, t: number): number {
+  let f = zoneParts.get(zone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    zoneParts.set(zone, f);
+  }
+  const p = Object.fromEntries(f.formatToParts(new Date(Math.floor(t) * 1000)).map((x) => [x.type, x.value]));
+  return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(t) * 1000) / 1000);
+}
+
+/** "UTC+3" / "UTC-4:30" for a zone right now ("exchange" = New York). */
+export function zoneTag(zone: string): string {
+  const o = zoneOffset(zone === "exchange" ? "America/New_York" : zone, Date.now() / 1000);
+  const h = Math.trunc(Math.abs(o) / 3600), m = Math.round((Math.abs(o) % 3600) / 60);
+  return o === 0 ? "UTC" : `UTC${o < 0 ? "-" : "+"}${h}${m ? `:${String(m).padStart(2, "0")}` : ""}`;
+}
+
+const stepsCache = new Map<string, [number, number][]>();
+/** The zone's UTC offset as (from unix time, offset s) steps from 2000 to two years ahead, for the Rust chart's clock
+ *  (it has no time-zone database): offsets are sampled weekly and each change is narrowed to the second. */
+export function zoneSteps(zone: string): [number, number][] {
+  const hit = stepsCache.get(zone);
+  if (hit) return hit;
+  const WEEK = 7 * 86400, end = Date.now() / 1000 + 2 * 365 * 86400;
+  let t = Date.UTC(2000, 0, 1) / 1000, off = zoneOffset(zone, t);
+  const out: [number, number][] = [[-1e12, off]];
+  for (; t < end; t += WEEK) {
+    const next = zoneOffset(zone, t + WEEK);
+    if (next === off) continue;
+    let lo = t, hi = t + WEEK;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (zoneOffset(zone, mid) === off) lo = mid;
+      else hi = mid;
+    }
+    out.push([hi, next]);
+    off = next;
+  }
+  stepsCache.set(zone, out);
+  return out;
+}
+
 /** Open time of the candle containing `t`, aligned like the broker (server time = New York + 7 h). */
 export function bucket(t: number, tf: TF): number {
   const off = nyOffset(t) + 7 * 3600;

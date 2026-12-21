@@ -398,6 +398,20 @@ class OpenAPIClient:
             q = self.quotes.get(symbol)
             return {**q, "m1": dict(self.live_m1[symbol]) if symbol in self.live_m1 else None} if q else None
 
+    def forming_m1(self, symbol):
+        """The minute forming now as {t, o, h, l, c, v}: the broker's live 1m candle (exact open), else the one built
+        from the ticks seen; None before any tick."""
+        with self.quote_lock:
+            q, tb, m = self.quotes.get(symbol), self.live_tb.get(symbol), self.live_m1.get(symbol)
+            if not q or q.get("bid") is None:
+                return None
+            bid = q["bid"]
+            if tb and (not m or tb["t"] >= m["time"]):
+                return {**tb, "h": max(tb["h"], bid), "l": min(tb["l"], bid), "c": bid}
+            if m:
+                return {"t": m["time"], "o": m["open"], "h": m["high"], "l": m["low"], "c": bid, "v": 0}
+            return None
+
     def _send(self, pt, payload, mid=None):
         if pt not in self.allowed:
             raise MCPError(f"Refused: payload type {pt} is not allowed on this connection")

@@ -133,6 +133,11 @@ pub struct Chart {
     pct_base: f64,
     shown: Vec<Bar>,
     info: String,
+    /// Display time zone as (from unix time, UTC offset s) steps, oldest first; empty = New York. The trading day
+    /// (daily candles, day breaks, sessions) stays 17:00 → 17:00 New York whatever zone the clock shows.
+    pub tz: Vec<(i64, i64)>,
+    /// Unix time now (the forming candle's countdown under the last-price tag); None = no countdown.
+    pub now: Option<i64>,
 }
 
 /// Axis-aligned rectangle written straight into the premultiplied RGBA buffer (candles, grid and labels are all
@@ -181,8 +186,17 @@ impl Chart {
             mode: ScaleMode::Normal, inverted: false, auto_scale: true, session_breaks: true, legend: true, hover: None,
             lines: Vec::new(), panes: Vec::new(), drawings: DrawState::default(), ict: ict::Ict::default(), sessions: sessions::Sessions::default(), htf: Vec::new(),
             ict_ov: Vec::new(), ict_dirty: false, pm, fonts: Fonts::new(), lo: 0.0, hi: 1.0, pct_base: 1.0, shown: Vec::new(),
-            info: String::new(),
+            info: String::new(), tz: Vec::new(), now: None,
         }
+    }
+
+    /// Wall-clock seconds of `t` in the display time zone.
+    pub fn clock(&self, t: i64) -> i64 {
+        if self.tz.is_empty() {
+            return ny_local(t);
+        }
+        let k = self.tz.partition_point(|&(from, _)| from <= t);
+        t + self.tz[k.saturating_sub(1)].1
     }
 
     pub fn resize(&mut self, w: f32, h: f32, dpr: f32) {
@@ -525,8 +539,8 @@ impl Chart {
         if self.tf_secs >= DAY {
             return -1;
         }
-        let m = ny_local(b).rem_euclid(DAY) / 60;
-        let ma = ny_local(a).rem_euclid(DAY) / 60;
+        let m = self.clock(b).rem_euclid(DAY) / 60;
+        let ma = self.clock(a).rem_euclid(DAY) / 60;
         let crossed = |k: i64| m / k != ma / k || (m - ma) >= k;
         if crossed(720) { 5 } else if crossed(240) { 4 } else if crossed(60) { 3 } else if crossed(30) { 2 } else if crossed(15) { 1 } else if crossed(5) { 0 } else { -1 }
     }
@@ -539,15 +553,22 @@ impl Chart {
             7 => MONTHS[(m - 1) as usize].to_string(),
             6 => d.to_string(),
             _ => {
-                let mins = ny_local(t).rem_euclid(DAY) / 60;
+                let mins = self.clock(t).rem_euclid(DAY) / 60;
                 format!("{:02}:{:02}", mins / 60, mins % 60)
             }
         }
     }
 
-    /// Full date/time label for the crosshair (New York time, trading date).
+    /// Time left in the forming candle ("42:07", "01:26:12", "3d 05h"), None when the last candle is closed.
+    pub fn countdown(&self) -> Option<String> {
+        let (now, last) = (self.now?, self.bars.last()?);
+        let left = last.t + self.tf_secs - now;
+        (left > 0 && now >= last.t).then(|| fmt_countdown(left))
+    }
+
+    /// Full date/time label for the crosshair (display time zone; trading date for daily candles).
     pub fn crosshair_time(&self, t: i64) -> String {
-        let local = ny_local(t);
+        let local = self.clock(t);
         let (y, m, d) = civil_from_days(local.div_euclid(DAY));
         let wd = WEEKDAYS[local.div_euclid(DAY).rem_euclid(7) as usize];
         if self.tf_secs >= DAY {
@@ -615,12 +636,14 @@ impl Chart {
             }
         }
 
-        // time grid + labels (labels placed by rank, highest first, no overlaps)
+        // time grid + labels (labels placed by rank, highest first, no overlaps): a rank level is used while it has at
+        // most ~3× the labels that fit, the overlap check then thins it out evenly enough (TradingView shows day
+        // numbers on 4H even when not every day fits)
         let max_labels = ((pw / 84.0) as usize).max(2);
         let ranks: Vec<(usize, i32)> = (a..=b).map(|i| (i, self.rank(i))).collect();
         let mut min_rank = 8;
         for r in (-1..=8).rev() {
-            if ranks.iter().filter(|x| x.1 >= r).count() > max_labels {
+            if ranks.iter().filter(|x| x.1 >= r).count() > max_labels * 3 {
                 break;
             }
             min_rank = r;
@@ -633,8 +656,9 @@ impl Chart {
             let wgt = if r >= 6 { Weight::SemiBold } else { Weight::Regular };
             let tw = self.fonts.width(&s, font, wgt) / d;
             let x = self.x_of(i as f64);
-            let (l, rr) = (x - tw / 2.0 - 8.0, x + tw / 2.0 + 8.0);
-            if l < 0.0 || rr > pw || placed.iter().any(|p| !(rr <= p.0 || l >= p.1)) {
+            let half = (tw / 2.0 + 8.0).max(32.0);
+            let (l, rr) = (x - half, x + half);
+            if x - tw / 2.0 - 4.0 < 0.0 || x + tw / 2.0 + 4.0 > pw || placed.iter().any(|p| !(rr <= p.0 || l >= p.1)) {
                 continue;
             }
             placed.push((l, rr, i, r, s));
@@ -700,8 +724,10 @@ impl Chart {
         }
         let last = *self.bars.last().unwrap();
         let last_y = self.y_of(last.c);
+        let countdown = self.countdown();
+        let below = if countdown.is_some() { 30.0 } else { 16.0 };
         for (y, s) in &ticks {
-            if !(6.0..=ph - 6.0).contains(y) || (self.show_last && (y - last_y).abs() < 16.0) {
+            if !(6.0..=ph - 6.0).contains(y) || (self.show_last && *y > last_y - 16.0 && *y < last_y + below) {
                 continue;
             }
             self.fonts.draw(&mut self.pm, s, px(pw + 9.0), px(*y) + asc * 0.36, font, Weight::Regular, th.text_dim);
@@ -727,8 +753,12 @@ impl Chart {
                 }
                 let s = self.axis_text(last.c, self.digits);
                 let lh = (20.0 * d).round();
-                rect(&mut self.pm, px(pw) + d, y - lh / 2.0, px(AXIS_W), lh, col);
+                let extra = if countdown.is_some() { (14.0 * d).round() } else { 0.0 };
+                rect(&mut self.pm, px(pw) + d, y - lh / 2.0, px(AXIS_W), lh + extra, col);
                 self.fonts.draw(&mut self.pm, &s, px(pw + 9.0), y + asc * 0.36, font, Weight::SemiBold, th.label_text);
+                if let Some(cd) = countdown {
+                    self.fonts.draw(&mut self.pm, &cd, px(pw + 9.0), y + extra + asc * 0.32, font * 0.9, Weight::Regular, th.label_text);
+                }
             }
         }
 
@@ -1227,6 +1257,17 @@ pub fn tf_name(secs: i64) -> String {
     }
 }
 
+fn fmt_countdown(s: i64) -> String {
+    let (d, h, m, sec) = (s / DAY, s % DAY / 3600, s % 3600 / 60, s % 60);
+    if d > 0 {
+        format!("{d}d {h:02}h")
+    } else if h > 0 {
+        format!("{h:02}:{m:02}:{sec:02}")
+    } else {
+        format!("{m:02}:{sec:02}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1274,6 +1315,38 @@ mod tests {
         assert_eq!(c.rank(i + 12), 3); // 18:00 NY: a new hour
         assert_eq!(c.rank(i + 6), 2); // 17:30 NY: a half hour
         assert_eq!(c.time_label(i + 12, 3), "18:00");
+    }
+
+    #[test]
+    fn display_time_zone_moves_the_clock_but_not_the_trading_day() {
+        let mut c = Chart::new(1200.0, 600.0, 1.0);
+        c.set_bars(walk(400, 300), 300);
+        let i = c.bars.iter().position(|b| b.t == 1797292800 + 22 * 3600).unwrap(); // 17:00 NY
+        c.tz = vec![(0, 3 * 3600)]; // Nairobi, UTC+3
+        assert_eq!(c.rank(i), 6); // still the 17:00 New York day break
+        assert_eq!(c.time_label(i + 12, 3), "02:00"); // 23:00 UTC
+        assert_eq!(c.crosshair_time(c.bars[i].t), "Wed 16 Dec '26  01:00");
+        // a zone with a step: the offset in force at the bar's time applies
+        c.tz = vec![(0, 0), (1797292800 + 23 * 3600, 3600)];
+        assert_eq!(c.time_label(i, 3), "22:00");
+        assert_eq!(c.time_label(i + 12, 3), "00:00");
+    }
+
+    #[test]
+    fn countdown_shows_the_time_left_in_the_forming_candle() {
+        let mut c = Chart::new(800.0, 400.0, 1.0);
+        c.set_bars(walk(50, 14400), 14400);
+        let last = c.bars.last().unwrap().t;
+        assert_eq!(c.countdown(), None);
+        c.now = Some(last + 14400 - 5172);
+        assert_eq!(c.countdown().as_deref(), Some("01:26:12"));
+        c.now = Some(last + 14400 - 42);
+        assert_eq!(c.countdown().as_deref(), Some("00:42"));
+        c.now = Some(last + 14400 + 1); // closed (weekend, market shut)
+        assert_eq!(c.countdown(), None);
+        assert_eq!(fmt_countdown(3 * 86400 + 5 * 3600 + 7), "3d 05h");
+        c.now = Some(last + 600);
+        c.render();
     }
 
     #[test]
