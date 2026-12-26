@@ -109,6 +109,40 @@ class PagingTests(unittest.TestCase):
         self.assertIn("US500", str(e.exception))
 
 
+class SessionLossTests(unittest.TestCase):
+    """2026-12-26: Pepperstone dropped the account's session while the socket stayed open; every request was refused
+    ("Trading account is not authorized") until the process restarted."""
+
+    def test_an_account_disconnect_event_ends_the_session(self):
+        import queue
+        c = OpenAPIClient(creds=mock.Mock())
+        ws = mock.Mock()
+        ws.recv.side_effect = [json.dumps({"payloadType": 2164, "payload": {"ctidTraderAccountId": 99}}), OSError("closed")]
+        c.ws = ws
+        waiting = queue.Queue()
+        c.pending["m1"] = waiting
+        c._reader(ws)
+        self.assertFalse(c.alive)  # → ensure_connected() reconnects
+        self.assertIn("disconnected the trading account", str(waiting.get_nowait()))
+
+    def test_not_authorized_replies_reconnect_and_history_retries_once(self):
+        c = OpenAPIClient(creds=mock.Mock())
+        c.ws, c.account_id = mock.Mock(), 99
+        replies = [{"payloadType": 2142, "payload": {"errorCode": "INVALID_REQUEST", "description": "Trading account is not authorized"}},
+                   {"payloadType": 2138, "payload": {"trendbar": []}}]
+
+        def send(pt, payload, mid=None):
+            c.pending[mid].put(replies.pop(0))
+            return mid
+        c._send = send
+        reconnects = []
+        c.ensure_connected = lambda: (reconnects.append(c.reconnect_requested), setattr(c, "reconnect_requested", False))
+        self.assertEqual(c._hist({"ctidTraderAccountId": 99, "symbolId": 1}), {"trendbar": []})
+        self.assertEqual(reconnects, [True])
+        self.assertFalse(OpenAPIError("INVALID_REQUEST", "bad timeframe").session_lost)
+        self.assertTrue(OpenAPIError("CANT_ROUTE_REQUEST", "Cannot route request").session_lost)
+
+
 class SafetyTests(unittest.TestCase):
     def test_trading_payloads_are_refused_before_sending(self):
         c = OpenAPIClient(creds=mock.Mock())

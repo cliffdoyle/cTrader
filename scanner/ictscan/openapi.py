@@ -53,6 +53,7 @@ SYMBOL_BY_ID, SYMBOL_BY_ID_RES = 2116, 2117
 TRENDBARS, TRENDBARS_RES = 2137, 2138
 ERROR_RES, COMMON_ERROR = 2142, 50
 TOKEN_INVALIDATED, CLIENT_DISCONNECT = 2147, 2148
+ACCOUNT_DISCONNECT = 2164  # the broker dropped the account's session (proxy restart, weekend maintenance); the socket stays open
 ACCOUNTS, ACCOUNTS_RES = 2149, 2150
 SUB_SPOTS, SUB_SPOTS_RES, SPOT_EVENT = 2127, 2128, 2131
 SUB_TRENDBAR, SUB_TRENDBAR_RES = 2135, 2165  # live trend bars: the forming candle rides on every spot event
@@ -65,11 +66,18 @@ TOKEN_ERRORS = ("TOKEN", "OA_AUTH", "ACCOUNT_NOT_AUTHORIZED")
 class OpenAPIError(MCPError):
     def __init__(self, code, description="", retry_after=None):
         super().__init__(f"{code}: {description}" if description else str(code))
-        self.code, self.retry_after = str(code or ""), retry_after
+        self.code, self.description, self.retry_after = str(code or ""), str(description or ""), retry_after
 
     @property
     def token_problem(self):
         return any(k in self.code for k in TOKEN_ERRORS)
+
+    @property
+    def session_lost(self):
+        """The account's session is gone on the broker's side while the socket is still open: only a reconnect (app +
+        account auth again) helps (seen 2026-12-26 during Pepperstone maintenance: every request answered
+        "INVALID_REQUEST: Trading account is not authorized" / "CANT_ROUTE_REQUEST" until the process restarted)."""
+        return self.code in ("CANT_ROUTE_REQUEST", "ACCOUNT_NOT_AUTHORIZED") or "account is not authorized" in self.description.lower()
 
 
 def read_env_file(path):
@@ -267,9 +275,12 @@ class OpenAPIClient:
             if t == SPOT_EVENT:
                 self._on_spot(p)
                 continue
-            if t in (CLIENT_DISCONNECT, TOKEN_INVALIDATED):
+            if t in (CLIENT_DISCONNECT, TOKEN_INVALIDATED, ACCOUNT_DISCONNECT):
                 err = (MCPUnavailable(f"Open API closed the connection: {p.get('reason', '')}") if t == CLIENT_DISCONNECT
+                       else MCPUnavailable("Open API: the broker disconnected the trading account (session lost)") if t == ACCOUNT_DISCONNECT
                        else OpenAPIError("ACCESS_TOKEN_INVALIDATED", p.get("reason", "")))
+                if t == ACCOUNT_DISCONNECT:
+                    log.warning("Open API: account %s disconnected by the broker — reconnecting", p.get("ctidTraderAccountId"))
                 self.broken = err
                 self._fail_pending(err)
                 continue
@@ -442,7 +453,10 @@ class OpenAPIClient:
             raise msg
         t, p = msg.get("payloadType"), msg.get("payload") or {}
         if t in (ERROR_RES, COMMON_ERROR):
-            raise OpenAPIError(p.get("errorCode"), p.get("description", ""), p.get("retryAfter"))
+            err = OpenAPIError(p.get("errorCode"), p.get("description", ""), p.get("retryAfter"))
+            if err.session_lost:
+                self.reconnect_requested = True  # the next ensure_connected() authorises the app and account again
+            raise err
         if t not in (expect if isinstance(expect, tuple) else (expect,)):
             raise MCPError(f"Open API: expected payload {expect}, got {t}")
         return p
@@ -551,6 +565,7 @@ class OpenAPIClient:
 
     # --- data ---
     def _hist(self, payload):
+        retried = False
         while True:
             wait = self.last_hist + HIST_SPACING - time.time()
             if wait > 0:
@@ -559,6 +574,11 @@ class OpenAPIClient:
             try:
                 return self._rpc(TRENDBARS, payload, TRENDBARS_RES)
             except OpenAPIError as e:
+                if e.session_lost and not retried:  # reconnect once and carry on (same account id after re-auth)
+                    retried = True
+                    self.ensure_connected()
+                    payload = {**payload, "ctidTraderAccountId": self.account_id}
+                    continue
                 if e.code == "BLOCKED_PAYLOAD_TYPE":
                     time.sleep(min(float(e.retry_after or 1), 60))
                     continue
