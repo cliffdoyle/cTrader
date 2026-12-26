@@ -319,6 +319,15 @@ class Accounts:
         with closing(self._conn()) as c, c:
             c.execute("DELETE FROM backtests WHERE id=?", (bid,))
 
+    def delete_backtests(self, ids):
+        with closing(self._conn()) as c, c:
+            return sum(c.execute("DELETE FROM backtests WHERE id=?", (b,)).rowcount for b in ids)
+
+    def backtest_ids(self, uid=None):
+        with closing(self._conn()) as c:
+            q = "SELECT id FROM backtests" + (" WHERE user_id=?" if uid is not None else "")
+            return {r[0] for r in c.execute(q, () if uid is None else (uid,))}
+
     def fail_unfinished_backtests(self):
         with closing(self._conn()) as c, c:
             c.execute("UPDATE backtests SET status='error', message='Interrupted by a server restart — run it again' "

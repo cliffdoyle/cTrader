@@ -394,12 +394,22 @@ def validate(body):
             "mc_runs": int(min(max(int(body.get("mc_runs") or 10000), 0), 50000))}
 
 
+class Cancelled(Exception):
+    pass
+
+
 class Backtests:
     def __init__(self, accounts, charts):
         self.accounts, self.charts = accounts, charts
         accounts.fail_unfinished_backtests()
         self.q = queue.Queue()
+        self.cancelled: set[str] = set()
         threading.Thread(target=self.worker, name="backtests", daemon=True).start()
+
+    def cancel(self, bid):
+        """A deleted job that is waiting or running stops at its next batch of candles (a history download already
+        under way finishes its current chunk first — those candles stay cached)."""
+        self.cancelled.add(bid)
 
     def submit(self, uid, body):
         s = validate(body)
@@ -423,13 +433,17 @@ class Backtests:
             bid = self.q.get()
             try:
                 self.run(bid)
+            except Cancelled:
+                log.info("backtest %s cancelled", bid)
             except Exception as e:  # noqa: BLE001 — record the failure on the job
                 log.exception("backtest %s failed", bid)
                 self.accounts.update_backtest(bid, status="error", message=str(e)[:300])
+            finally:
+                self.cancelled.discard(bid)
 
     def run(self, bid):
         job = self.accounts.backtest(bid)
-        if not job:
+        if not job or bid in self.cancelled:
             return
         s = job["settings"]
         engine = find_engine()
@@ -465,6 +479,8 @@ class Backtests:
                     w(b"[")
                     count = 0
                     for batch in self.charts.history_batches(sym, tf, s["start"] - warm * 86400, s["end"]):
+                        if bid in self.cancelled:
+                            raise Cancelled
                         if tf == "m1" and s["params"].get("windows") != "all":  # any time of day needs every minute
                             batch = [r for r in batch if near_ifvg_window(r[0])]
                             if not batch:

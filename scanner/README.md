@@ -85,7 +85,9 @@ hour are merged.
   strategies declare `tfs` (timeframe → warm-up days loaded before the start) in `STRATEGIES`; the form then shows a
   fixed timeframe label. The Rust ports match the Python engines trade for trade (same trades and R on 5 markets ×
   E1–E5 and on 3 markets × 12 PB variants, 2026-12-20). Output: stats, monthly P&L, equity, in/out-of-sample split,
-  Monte Carlo (10,000 reshuffles for drawdowns + bootstrap fan), trades; `sweep` mode runs a parameter grid. One job
+  Monte Carlo (10,000 reshuffles for drawdowns + bootstrap fan), trades; `sweep` mode runs a parameter grid. Delete:
+  the bin on a card or in a report, or Select… → Delete selected / Delete all (`POST /api/v2/backtests/delete` with
+  `ids` or `all`; members only their own, admin all); a waiting or running job that is deleted stops. One job
   at a time; history comes from the chart cache (Open API, fetched once in 20k-candle chunks) and is streamed to the
   engine in 20k-row batches (`ChartData.history_batches`). The engine runs each market as soon as it has read it and
   frees its candles before the next (markets never interact; the request's `markets` come last), so memory holds one

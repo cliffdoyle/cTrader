@@ -417,6 +417,77 @@ class TerminalApiTests(unittest.TestCase):
                      json.dumps({"vote": "take"}).encode())
             self.assertEqual(json.loads(v["body"]), {"take": 1, "skip": 0, "mine": "take"})
 
+    def test_backtests_can_be_deleted_in_bulk_but_members_only_delete_their_own(self):
+        from ictscan.accounts import Accounts
+        from ictscan.store import Store
+        from ictscan.web import app as appmod
+        from ictscan.web import platform as plat
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(appmod, "DASH_PASSWORD", "pw"), \
+                mock.patch.object(plat, "DASH_PASSWORD", "pw"):
+            app = appmod.create_app(Store(Path(d) / "t.db"))
+            js = {"content-type": "application/json"}
+            login = lambda u, p: asgi(app, "POST", "/api/v2/auth/login", js, json.dumps({"login": u, "password": p}).encode())[  # noqa: E731
+                "headers"]["set-cookie"].split(";")[0]
+            admin = login("admin", "pw")
+            asgi(app, "POST", "/api/v2/admin/users", {"cookie": admin, **js}, json.dumps({"login": "friend", "password": "longenough"}).encode())
+            friend = login("friend", "longenough")
+            acc = Accounts(Path(d) / "platform.db")
+            ids = {u["login"]: u["id"] for u in acc.list()}
+            for bid, who in (("a1", "admin"), ("a2", "admin"), ("a3", "admin"), ("f1", "friend"), ("f2", "friend")):
+                acc.save_backtest(bid, ids[who], bid, {"strategy": "ifvg", "symbols": ["NAS100"]})
+            post = lambda c, body: json.loads(asgi(app, "POST", "/api/v2/backtests/delete", {"cookie": c, **js},  # noqa: E731
+                                                   json.dumps(body).encode())["body"])
+            self.assertEqual(post(friend, {"ids": ["a1", "f1"]}), {"deleted": 1})  # someone else's backtest is left alone
+            self.assertEqual(post(friend, {"all": True}), {"deleted": 1})
+            self.assertEqual(acc.backtest_ids(), {"a1", "a2", "a3"})
+            self.assertEqual(post(admin, {"ids": ["a1"]}), {"deleted": 1})
+            self.assertEqual(post(admin, {"all": True}), {"deleted": 2})
+            self.assertEqual(acc.backtest_ids(), set())
+
+    def test_deleting_a_running_backtest_stops_it(self):
+        from ictscan.accounts import Accounts
+        from ictscan import backtests
+        started, release = threading.Event(), threading.Event()
+        rows = [(1767225600 + i * 3600, 1.1, 1.2, 1.0, 1.1, 1.0) for i in range(10)]
+
+        def batches(*a):
+            for _ in range(50):
+                started.set()
+                release.wait(5)
+                yield rows
+        procs = []
+
+        class Proc:
+            returncode = 0
+
+            def __init__(self, *a, **k):
+                self.stdin = mock.Mock()
+                procs.append(self)
+
+            def kill(self):
+                self.killed = True
+
+            def communicate(self, timeout=None):
+                return b"{}", b""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(backtests, "find_engine", return_value="nova-bt"), \
+                mock.patch.object(backtests.subprocess, "Popen", Proc):
+            acc = Accounts(Path(d) / "p.db")
+            bt = backtests.Backtests(acc, mock.Mock(history_batches=batches))
+            bid = bt.submit(1, {"symbols": ["EURUSD"], "tf": "h1", "start": "2026-01-01", "end": "2026-01-02", "mc_runs": 0})
+            queued = bt.submit(1, {"symbols": ["EURUSD"], "tf": "h1", "start": "2026-01-01", "end": "2026-01-02", "mc_runs": 0})
+            self.assertTrue(started.wait(5))
+            for b in (bid, queued):
+                bt.cancel(b)
+                acc.delete_backtest(b)
+            release.set()
+            for _ in range(100):
+                if not bt.cancelled and bt.q.empty():
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(procs), 1)  # the queued one never started
+            self.assertTrue(getattr(procs[0], "killed", False))  # the running one was stopped
+            self.assertEqual(acc.backtest_ids(), set())
+
     def test_quote_stream_pushes_new_ticks_and_stops_on_disconnect(self):
         from types import SimpleNamespace
         from ictscan.store import Store

@@ -499,6 +499,15 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var
 .progress span { position: relative; display: flex; align-items: center; height: 100%; padding: 0 10px; color: var(--text); }
 .progress.big { height: 34px; }
 .crumb-back a { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--text); }
+.crumb-back { display: inline-flex; align-items: center; gap: 12px; }
+.ghost-btn.small { height: 26px; padding: 0 9px; font-size: 11.5px; }
+.bt-toolbar .ghost-btn.danger:not(:disabled), .crumb-back .ghost-btn.danger { color: var(--down); }
+.bt-toolbar .ghost-btn:disabled { opacity: 0.45; cursor: default; }
+.bt-toolbar { display: flex; align-items: center; gap: 8px; margin: 18px 0 10px; flex-wrap: wrap; }
+.bt-card.picking { outline: 2px solid transparent; }
+.bt-card.picking:hover { transform: none; }
+.bt-card.picked { outline: 2px solid var(--down); background: var(--down-soft); }
+.bt-check { width: 18px; height: 18px; accent-color: var(--down); pointer-events: none; }
 .kpis { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; margin-bottom: 8px; }
 .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 10px 12px; display: flex; flex-direction: column; }
 .kpi span { font-size: 9.5px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); }

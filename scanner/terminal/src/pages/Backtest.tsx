@@ -225,13 +225,16 @@ function NewBacktest({ meta, symbols, onStarted }: { meta: BtMeta; symbols: Symb
   );
 }
 
-function JobCard({ j, meta, onOpen, onDelete }: { j: BtJob; meta: BtMeta | null; onOpen: () => void; onDelete: () => void }) {
+function JobCard({ j, meta, onOpen, onDelete, picking, picked, onPick }: {
+  j: BtJob; meta: BtMeta | null; onOpen: () => void; onDelete: () => void; picking: boolean; picked: boolean; onPick: () => void;
+}) {
   const s = j.settings;
   return (
-    <section className="card bt-card" onClick={onOpen}>
+    <section className={`card bt-card ${picking ? "picking" : ""} ${picked ? "picked" : ""}`} onClick={picking ? onPick : onOpen}>
       <div className="bt-meta">{(meta?.strategies[s.strategy]?.name || s.strategy).split(" (")[0]} · {meta?.strategies[s.strategy]?.tf_label || s.tf} · {s.symbols.length} market{s.symbols.length > 1 ? "s" : ""} · {day(s.start)} → {day(s.end)}</div>
       <div className="bt-title"><h3>{j.name}</h3>
-        <button className="icon-btn" title="Delete" onClick={(e) => { e.stopPropagation(); if (window.confirm("Delete this backtest?")) onDelete(); }}><Trash2 size={14} /></button>
+        {picking ? <input type="checkbox" className="bt-check" checked={picked} readOnly aria-label="Select" />
+          : <button className="icon-btn" title="Delete" onClick={(e) => { e.stopPropagation(); if (window.confirm("Delete this backtest?")) onDelete(); }}><Trash2 size={14} /></button>}
       </div>
       {j.status === "done" && j.summary ? (
         <>
@@ -668,7 +671,12 @@ function Report({ id, symbols, meta }: { id: string; symbols: SymbolInfo[]; meta
   if (!job) return <Page crumb="Backtest" title="Backtest"><div className="empty">Loading…</div></Page>;
   const s = job.settings;
   const title = (
-    <span className="crumb-back"><a href="#/backtest"><ArrowLeft size={13} /> Backtests</a></span>
+    <span className="crumb-back"><a href="#/backtest"><ArrowLeft size={13} /> Backtests</a>
+      <button className="ghost-btn danger small" title="Delete this backtest" onClick={() => {
+        if (window.confirm(`Delete "${job.name}"?${job.status === "done" || job.status === "error" ? "" : " It is still running — it will be stopped."}`))
+          api.del(`/backtests/${job.id}`).then(() => { window.location.hash = "#/backtest"; }).catch((e) => window.alert((e as Error).message));
+      }}><Trash2 size={13} /> Delete</button>
+    </span>
   );
   if (!r) {
     return (
@@ -765,6 +773,9 @@ function Report({ id, symbols, meta }: { id: string; symbols: SymbolInfo[]; meta
 export function BacktestPage({ id, symbols }: { id: string | null; symbols: SymbolInfo[] }) {
   const [meta, setMeta] = useState<BtMeta | null>(null);
   const [jobs, setJobs] = useState<BtJob[]>([]);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     api.get<BtMeta>("/backtests/meta").then(setMeta).catch(() => {});
   }, []);
@@ -782,13 +793,66 @@ export function BacktestPage({ id, symbols }: { id: string | null; symbols: Symb
       window.clearTimeout(timer);
     };
   }, [id]);
+  useEffect(() => {
+    setPicking(false);
+    setPicked(new Set());
+  }, [id]);
   if (id) return <Report id={id} symbols={symbols} meta={meta} />;
+  const running = (ids: Iterable<string>) => [...ids].filter((x) => jobs.find((j) => j.id === x && j.status !== "done" && j.status !== "error")).length;
+  const removeMany = async (all: boolean) => {
+    const ids = all ? jobs.map((j) => j.id) : [...picked];
+    if (!ids.length) return;
+    const run = running(ids);
+    const what = all ? `ALL ${ids.length} backtests` : `${ids.length} backtest${ids.length > 1 ? "s" : ""}`;
+    if (!window.confirm(`Delete ${what}? This can't be undone.${run ? ` ${run} still running will be stopped.` : ""}`)) return;
+    setBusy(true);
+    try {
+      await api.post("/backtests/delete", all ? { all: true } : { ids });
+      const gone = new Set(ids);
+      setJobs((js) => (all ? [] : js.filter((j) => !gone.has(j.id))));
+      setPicked(new Set());
+      setPicking(false);
+    } catch (e) {
+      window.alert((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const toggle = (x: string) => setPicked((p) => {
+    const n = new Set(p);
+    if (n.has(x)) n.delete(x);
+    else n.add(x);
+    return n;
+  });
   return (
     <Page crumb="Backtest" title="Backtest" intro="Run any strategy over years of cTrader history with the Rust engine — full trade lists, monthly P&L, Monte Carlo and an out-of-sample check.">
       {meta && symbols.length > 0 && <NewBacktest meta={meta} symbols={symbols} onStarted={(bid) => (window.location.hash = `#/backtest/${bid}`)} />}
+      {jobs.length > 0 && (
+        <div className="bt-toolbar">
+          <span className="muted small">{jobs.length} backtest{jobs.length > 1 ? "s" : ""}{picking ? ` · ${picked.size} selected` : ""}</span>
+          <span className="grow" />
+          {picking ? (
+            <>
+              <button className="ghost-btn" onClick={() => setPicked(picked.size === jobs.length ? new Set() : new Set(jobs.map((j) => j.id)))}>
+                {picked.size === jobs.length ? "Select none" : "Select all"}
+              </button>
+              <button className="ghost-btn danger" disabled={!picked.size || busy} onClick={() => removeMany(false)}>
+                {busy ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />} Delete selected{picked.size ? ` (${picked.size})` : ""}
+              </button>
+              <button className="ghost-btn" onClick={() => { setPicking(false); setPicked(new Set()); }}><X size={13} /> Cancel</button>
+            </>
+          ) : (
+            <>
+              <button className="ghost-btn" onClick={() => setPicking(true)}>Select…</button>
+              <button className="ghost-btn danger" disabled={busy} onClick={() => removeMany(true)}><Trash2 size={13} /> Delete all</button>
+            </>
+          )}
+        </div>
+      )}
       <div className="bt-grid">
         {jobs.map((j) => <JobCard key={j.id} j={j} meta={meta} onOpen={() => (window.location.hash = `#/backtest/${j.id}`)}
-          onDelete={() => api.del(`/backtests/${j.id}`).then(() => setJobs(jobs.filter((x) => x.id !== j.id)))} />)}
+          picking={picking} picked={picked.has(j.id)} onPick={() => toggle(j.id)}
+          onDelete={() => api.del(`/backtests/${j.id}`).then(() => setJobs((js) => js.filter((x) => x.id !== j.id)))} />)}
       </div>
       {!jobs.length && <section className="card plan-card"><header className="card-head"><span><FlaskConical size={12} /> No backtests yet</span></header>
         <p className="muted">Pick markets and a timeframe above and press Run. Results appear here as strategy cards.</p></section>}

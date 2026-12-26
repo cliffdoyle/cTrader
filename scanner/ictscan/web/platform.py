@@ -469,8 +469,19 @@ def create_router(store, scanner, accounts: Accounts, charts):
     @r.delete("/backtests/{bid}")
     def backtest_delete(bid: str, request: Request):
         own_backtest(request, bid)
+        bt.cancel(bid)
         accounts.delete_backtest(bid)
         return {"ok": True}
+
+    @r.post("/backtests/delete")
+    def backtest_delete_many(request: Request, body: dict = Body(...)):
+        """Delete several backtests ({"ids": [...]}) or every one the member can see ({"all": true}); running ones stop."""
+        u = need(request)
+        mine = accounts.backtest_ids(None if u["role"] == "admin" else u["id"])
+        ids = mine if body.get("all") is True else {str(i) for i in body.get("ids") or []} & mine
+        for bid in ids:
+            bt.cancel(bid)
+        return {"deleted": accounts.delete_backtests(sorted(ids))}
 
     # --- phone notifications (web push) ---
     push = Push(accounts.path, Path(accounts.path).parent / "vapid.pem", os.environ.get("ICTSCAN_PUSH_CONTACT", "mailto:admin@example.com"),
