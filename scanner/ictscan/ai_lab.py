@@ -55,9 +55,11 @@ engine's state and events, and candles. You can run new backtests with changed p
 The trader's strategy, in his words: the previous day's candle closing above the close of the day before = bullish bias
 (and vice versa). On the 4H, look for an FVG formed in the bias direction. When price retraces into it for the first
 time, drop to a lower timeframe (1-5m) and look for a liquidity sweep and an IFVG (inverse FVG) against the manipulation
-leg that retraced into the FVG. Stop beyond the low/high that made the sweep inside the FVG. Risk 2 % per trade, stop for
-the day after -4 %. Markets: NAS100, US500, US30, XAUUSD and forex. The live rule implements this as entry_rule
-"reaction" (see get_strategy) and only trades "obvious" 4H FVGs (zone_min_atr) in the New York morning.
+leg that retraced into the FVG. Stop beyond the low/high that made the sweep inside the FVG. Risk 1 % per trade, stop for
+the day after -4 %. Markets: NAS100, US500, US30, XAUUSD and forex. Since 2026-12-26 the live rule is entry_rule
+"playbook" with 4H zones only, the zone must hold, entry at most 2x the 1H ATR beyond the zone (zone_max_atr), stop
+beyond the leg >= 1x the 5m ATR, 1H liquidity >= 1.5R, Asian + NY windows (see get_strategy and the research notes).
+Backtests mark 2026 as the locked year: always report it separately and never tune on it.
 
 How to work:
 - Get facts with tools before answering; never invent numbers. Quote backtest ids, trade counts, win rate, avg R, PF.
@@ -634,7 +636,11 @@ class AILab:
             c.execute("DELETE FROM ai_notes WHERE id=?", (int(nid),))
 
 
-PARAMS_NOTE = ("Live rule since 2026-12-21: NY morning, 4H FVG zones only, at least 1x the 4H ATR tall (zone_min_atr 1.0), "
-               "A+ only, zone must hold, stop beyond the leg >= 2x 5m ATR, target 1H liquidity >= 2R. Backtest NAS100/XAUUSD/"
-               "US30/US500 2020-2026: 94 trades, 36.2% wins, +0.61 R/trade, PF 1.92 (2020-23 +0.41, 2024-> +0.77), every "
-               "market positive. Without the FVG size rule: 471 trades, +0.18 R. Any time of day: -0.08 R; 1H zones: -0.23 R.")
+PARAMS_NOTE = ("Live rule since 2026-12-26 (the trader's choice from an AI-lab study, 'B + 4H only + entry cap 2.0'): playbook "
+               "entry rule, 4H FVGs only (<= 20 days old), zone must hold, Asian + NY windows, entry <= 2x 1H ATR beyond the "
+               "zone, stop beyond the leg >= 1x 5m ATR, 1H liquidity >= 1.5R. Server backtest 2020-01 -> 2026-12: NAS100 201 "
+               "trades, 33.8% wins, +0.32 R, max DD 26 R, 2026 alone -0.52 R (29 trades), NY +0.40 R vs Asian -0.15 R; "
+               "XAUUSD/US30/US500 592 trades -0.20 R, every market negative. The AI-lab run behind the choice (172 trades, "
+               "+0.46 R, DD 10 R) ended 2026-01-01. Previous live rule until 2026-12-26 ('reaction': NY morning, leg makes "
+               "the first touch of a 4H FVG >= 1x ATR, A+, stop >= 2x 5m ATR, 2R): 94 trades on the 4 markets, 36.2% wins, "
+               "+0.61 R, PF 1.92, every market positive. Any time of day: -0.08 R; 1H zones: -0.23 R.")

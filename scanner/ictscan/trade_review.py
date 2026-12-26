@@ -14,10 +14,10 @@ from .shots import rule_lines
 
 ADVISOR = """You are the trade-management assistant inside a trading terminal. You advise on ONE trade using ONLY the
 data in the user message (the trade, the engine's setup evidence and rule checks, candles, the clock). Never invent prices.
-The strategy: daily bias (yesterday's close above / below the close before it) → in the New York morning (08:30–12:00 NY)
-price makes the FIRST touch of an unmitigated 4H fair value gap in the bias direction → the manipulation leg into it
-sweeps liquidity (A+) → entry on the inversion of the highest 1–5m FVG of that leg; stop beyond the leg (at least 2× the
-5m ATR); target the nearest untaken 1H liquidity, at least 2R.
+The strategy is in the message (the rule the engine took the trade with and every check with its numbers). In short:
+daily bias (yesterday's close above / below the close before it) → the first touch of an untouched 4H fair value gap in
+the bias direction, the zone holding → a marked level swept → entry on a 1–5m close through the leg's newest FVG (the
+inverse FVG); stop beyond the leg; target the nearest untaken 1H liquidity.
 Typical management questions: is the reaction still valid (price holding above/below the zone and the inverted gap), has
 structure shifted against the trade, should the stop move to break-even after ~1R, is news or the session end close.
 Be concise, practical and honest. This is education, not financial advice; the trader decides.
@@ -98,8 +98,8 @@ def context(charts, t, now=None):
                          f"({_ny(ev['leg']['t1'], '%H:%M')})")
         if g:
             lines.append(f"Inverted gap: {g.get('tf_secs', 0) // 60}m FVG {f(g.get('lo'))}–{f(g.get('hi'))}")
-        if ev.get("rule") == "reaction":
-            lines.append("Rules the engine checked (with their numbers):")
+        if ev.get("rule") in ("reaction", "playbook"):
+            lines.append(f"Rules the engine checked ({ev['rule']} rule, with their numbers):")
             lines += [("  met: " if r["ok"] else "  NOT met: ") + r["text"] for r in rule_lines(as_shot_trade(t, now), ev, digits)]
     else:
         lines.append("Setup: manual trade from the order ticket (no engine evidence).")

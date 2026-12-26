@@ -378,7 +378,10 @@ class LiveIFVGTests(unittest.TestCase):
         self.scan("EURUSD", scan_result(now + 240, trades=[tr], ready=True), now + 270)  # taken: no "ready" for it any more
         self.assertNotIn("ready", [e["stage"] for e in self.events if e["symbol"] == "EURUSD"])
         done = {**tr, "outcome": "stop", "t_exit": now + 600, "r": -1.0, "exit": 100.0}
-        self.scan("EURUSD", scan_result(now + 700, trades=[done], ready=True), now + 700)  # closed: the board must not show it again
+        self.scan("EURUSD", scan_result(now + 700, trades=[done], ready=True), now + 700)  # one loss: the engine may trade it again
+        self.assertEqual(next(b["stage"] for b in self.live.board() if b["symbol"] == "EURUSD"), "ready")
+        won = {**tr, "outcome": "target", "t_exit": now + 600, "r": 2.0, "exit": 115.0}
+        self.scan("EURUSD", scan_result(now + 700, trades=[won], ready=True), now + 760)  # a win ends the day: not "ready" again
         self.assertEqual(next(b["stage"] for b in self.live.board() if b["symbol"] == "EURUSD"), "bias")
 
     def test_an_entry_alerts_and_goes_to_the_desk_in_auto_mode_and_exits_follow(self):
@@ -396,9 +399,10 @@ class LiveIFVGTests(unittest.TestCase):
         self.scan("EURUSD", scan_result(now, trades=[old]), now + 30)
         self.assertEqual(self.desk.add_signal.call_count, 1)
 
-    def test_old_stage_alerts_and_old_rule_entries_leave_the_feed(self):
+    def test_old_stage_alerts_and_other_rules_entries_leave_the_feed(self):
         from ictscan.ifvg_live import LiveIFVG
-        rows = [("sweep", {}), ("tap", {}), ("entry", {"ev": {}}), ("entry", {"ev": {"rule": "reaction"}}), ("ready", {})]
+        rows = [("sweep", {}), ("tap", {}), ("entry", {"ev": {}}), ("entry", {"ev": {"rule": "reaction"}}), ("entry", {"ev": {"rule": "playbook"}}),
+                ("ready", {})]
         with closing(sqlite3.connect(self.live.db_path)) as c, c:
             for k, (stage, data) in enumerate(rows):
                 c.execute("INSERT INTO ifvg_events (t, symbol, stage, side, key, title, body, data, quiet) VALUES ('t','NAS100',?,'long',?,'x','y',?,0)",
@@ -414,7 +418,8 @@ class LiveIFVGTests(unittest.TestCase):
         self.assertEqual(len(self.events), 1)
         self.desk.add_signal.assert_not_called()
 
-    def test_setup_card_and_board(self):
+    def test_setup_card_and_board_reaction_rule(self):
+        from ictscan import ifvg_live
         now = 1797431100
         ev = {"rule": "reaction", "grade": "A+", "zone": {"tf": "h4", "lo": 100.0, "hi": 110.0, "formed": 7, "tap_t": now - 600, "size_atr": 1.3},
               "leg": {"t0": now - 1800, "p0": 118.0, "t1": now - 300, "p1": 104.0}, "sweep": {"kind": "Asian session", "side": "low", "level": 106.0},
@@ -422,15 +427,44 @@ class LiveIFVGTests(unittest.TestCase):
         tr = {"dir": "long", "t_entry": now, "entry": 105.0, "stop": 100.0, "target": 115.0, "outcome": "open", "r": 0, "exit": 0, "t_exit": 0, "ev": ev}
         self.scan("NAS100", scan_result(now, tap_t=now - 7200, sweep=True, trades=[tr]), now + 30)
         self.scan("EURUSD", scan_result(now, tap_t=now - 60, ready=True), now + 30)
-        a = self.live.analysis("NAS100")  # the trade runs: all eight rules met
+        with mock.patch.dict(ifvg_live.PARAMS, {"entry_rule": "reaction", "zone_min_atr": 1.0, "min_stop_atr": 2.0, "min_rr": 2.0}):
+            a = self.live.analysis("NAS100")  # the trade runs: all eight rules met
+            b = self.live.analysis("EURUSD")  # ready: 1–5 met, waiting for the IFVG; 7–8 are set at the entry
         self.assertEqual(([i["status"] for i in a["checklist"]], a["bias"], a["score"], a["stage"]), (["pass"] * 8, "bullish", 100, "trade running"))
         self.assertEqual(a["checklist"][1]["highlight"], {"type": "zone", "low": 100.0, "high": 110.0, "dir": "bullish", "label": "H4 FVG"})
         self.assertIn("1.3× ATR", a["checklist"][1]["detail"])
         self.assertEqual(a["checklist"][5]["highlight"]["type"], "position")
-        b = self.live.analysis("EURUSD")  # ready: 1–5 met, waiting for the IFVG; 7–8 are set at the entry
         self.assertEqual([i["status"] for i in b["checklist"]], ["pass"] * 5 + ["fail", "info", "info"])
         self.assertEqual(b["stage"], "A+ ready — wait for the IFVG")
         self.assertEqual([(r["symbol"], r["stage"]) for r in self.live.board()], [("NAS100", "entry"), ("EURUSD", "ready")])
+
+    def test_setup_card_playbook_rule_and_day_limits(self):
+        now = 1797431100
+        zone = {"tf": "h4", "lo": 100.0, "hi": 110.0, "formed": now - 5 * 86400, "tap_t": now - 600}
+        swept = {"kind": "Asian session", "side": "low", "level": 98.0, "t": now - 300}
+        res = scan_result(now, tap_t=now - 600, sweep=True)
+        res["status"]["long"]["ready"] = {"grade": "A+", "zone": zone, "leg": None, "sweep": swept, "held": True}
+        res["status"]["long"]["setup"] = res["status"]["long"]["ready"]
+        self.scan("EURUSD", scan_result(now, tap_t=now - 600), now)  # the first scan after a start only records
+        self.scan("EURUSD", res, now + 30)
+        b = self.live.analysis("EURUSD")  # ready: 1–4 met, waiting for the IFVG; 6–8 are checked at the entry
+        self.assertEqual([i["id"] for i in b["checklist"]], ["bias", "zone", "hold", "sweep", "trigger", "dist", "stop", "target", "limits"])
+        self.assertEqual([i["status"] for i in b["checklist"]], ["pass"] * 4 + ["fail", "info", "info", "info", "pass"])
+        self.assertEqual(b["stage"], "A+ ready — wait for the IFVG")
+        self.assertIn("Asian session low 98 swept", b["checklist"][3]["detail"])
+        self.assertIn("A+ long setup ready", self.events[-1]["title"])
+        self.assertIn("first touched", self.events[-1]["body"])
+        self.assertIn("within 2× the 1H ATR", self.events[-1]["body"])
+        # a win earlier today (Asian window) ends the day: the NY setup is no longer "ready"
+        won = {"dir": "long", "t_entry": WS - 10 * 3600, "entry": 105.0, "stop": 100.0, "target": 115.0, "outcome": "target", "r": 1.8,
+               "exit": 115.0, "t_exit": WS - 9 * 3600}
+        res["trades"] = [won]
+        self.scan("EURUSD", res, now + 90)
+        c = self.live.analysis("EURUSD")
+        self.assertEqual((c["stage"], c["checklist"][-1]["status"]), (None, "fail"))
+        self.assertIn("1 trade, 1 win", c["checklist"][-1]["detail"])
+        self.assertEqual(self.live.setups(), [])
+        self.assertEqual(next(r["stage"] for r in self.live.board() if r["symbol"] == "EURUSD"), "sweep")
 
     def test_the_day_open_is_the_first_minute_after_17_new_york(self):
         from ictscan.trading import trading_day

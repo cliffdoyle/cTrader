@@ -82,7 +82,7 @@ class AILabTest(unittest.TestCase):
         # DeepSeek thinking mode: the earlier assistant message goes back with its reasoning; our bookkeeping keys don't
         second = sent[1]
         self.assertEqual(second[1]["reasoning_content"], "need the rule")
-        self.assertEqual(json.loads(second[2]["content"])["live_params"]["zone_min_atr"], 1.0)
+        self.assertEqual(json.loads(second[2]["content"])["live_params"]["zone_max_atr"], 2.0)
         self.assertFalse(any(k.startswith("_") for m in second for k in m))
         self.assertEqual(v["usage"]["prompt_tokens"], 30)
 

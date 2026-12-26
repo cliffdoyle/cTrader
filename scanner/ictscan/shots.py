@@ -60,7 +60,10 @@ WINDOW_NAME = {"ny": "NY AM", "asian": "Asian", "day": "any time"}
 
 
 def rule_lines(t, ev, digits):
-    """The reaction rule, one line per rule with the numbers it was checked with (screenshot footer, AI context)."""
+    """The rule the trade was taken with, one line per rule with the numbers it was checked with (screenshot footer, AI
+    context). Playbook (live since 2026-12-26) or reaction."""
+    if ev.get("rule") != "reaction":
+        return _playbook_lines(t, ev, digits)
     f = lambda x: "—" if x is None else _fmt(x, digits)  # noqa: E731
     long = t["dir"] == "long"
     hm = lambda x: _ny(x).strftime("%a %d %b %H:%M")  # noqa: E731
@@ -94,6 +97,44 @@ def rule_lines(t, ev, digits):
     if t.get("target") is not None and sr:
         out.append((sr.get("rr", 0) >= sr.get("min_rr", 0) - 1e-6,
                     f"8 · Target {f(t['target'])}: nearest untaken 1H liquidity, {sr.get('rr', 0):.1f}R (minimum {sr.get('min_rr', 0):g}R)"))
+    return [{"ok": ok, "text": txt} for ok, txt in out]
+
+
+def _playbook_lines(t, ev, digits):
+    f = lambda x: "—" if x is None else _fmt(x, digits)  # noqa: E731
+    long = t["dir"] == "long"
+    hm = lambda x: _ny(x).strftime("%a %d %b %H:%M")  # noqa: E731
+    out = []
+    b = ev.get("bias")
+    if b:
+        out.append((True, f"1 · Bias: daily close {f(b['c'])} {'above' if long else 'below'} the prior close {f(b['prev_c'])} "
+                          f"(body {b['body'] * 100:.0f}% of the range)"))
+    z = ev.get("zone")
+    if z:
+        out.append((True, f"2 · Level: first touch of the {TF_NAME.get(TF_SEC.get(z['tf'], 0), z['tf'])} {'bullish' if long else 'bearish'} "
+                          f"FVG {f(z['lo'])}–{f(z['hi'])} (formed {hm(z['formed'])}) at {hm(z['tap_t'])} NY"))
+        if ev.get("zone_hold"):
+            out.append((True, f"3 · Zone held: no 5m close {'below' if long else 'above'} {f(z['lo'] if long else z['hi'])} before the entry"))
+    s = ev.get("sweep")
+    out.append((bool(s), f"4 · Sweep: {s['kind']} {s['side']} {f(s['level'])} taken at {_ny(s['t']).strftime('%H:%M')} NY "
+                         f"({WINDOW_NAME.get(ev.get('window'), ev.get('window'))} window)" if s else "4 · Sweep: none"))
+    g, inv = ev.get("gap") or {}, ev.get("inv") or {}
+    out.append((True, f"5 · Entry: {TF_NAME.get(g.get('tf_secs'), '?')} IFVG {f(g.get('lo'))}–{f(g.get('hi'))} closed through at "
+                      f"{_ny(inv['t1']).strftime('%H:%M') if inv.get('t1') else '?'} NY → {f(t['entry'])}"))
+    d = ev.get("dist")
+    if d:
+        ok = not d.get("max") or d["atr"] <= d["max"] + 1e-9
+        where = "inside the zone" if d["atr"] <= 0 else f"{d['atr']:.2f}× the 1H ATR beyond the zone"
+        out.append((ok, f"6 · Distance: entry {where}" + (f" (max {d['max']:g}×)" if d.get("max") else "")))
+    sr, leg = ev.get("stop_rule") or {}, ev.get("leg") or {}
+    st = f"7 · Stop {f(t['stop'])}: beyond the sweep leg's {'low' if long else 'high'} {f(leg.get('p1'))} (incl. spread)"
+    if sr.get("floored"):
+        st += f", widened to {sr.get('min_atr'):g}× the 5m ATR"
+    out.append((True, st))
+    if t.get("target") is not None and sr:
+        out.append((sr.get("rr", 0) >= sr.get("min_rr", 0) - 1e-6,
+                    f"8 · Target {f(t['target'])}: nearest 1H swing, {sr.get('rr', 0):.1f}R (minimum {sr.get('min_rr', 0):g}R)"))
+    out.append((True, "9 · Limits: within the day's 2 trades, before 2 losses or a win, not within 30 min after CPI/NFP"))
     return [{"ok": ok, "text": txt} for ok, txt in out]
 
 
@@ -141,7 +182,7 @@ class Shots:
             req["header_right"] = r_txt
             exe["weight"] = 1
             return req
-        if ev.get("rule") == "reaction":
+        if ev.get("rule") in ("reaction", "playbook"):
             exe["title"] = f"4–8 · execution · {trig}"
             return self._reaction(req, t, ev, sym, digits, exe)
 
@@ -243,8 +284,8 @@ class Shots:
                 "title": title, "view": {"from": start, "to": end, "margin": 3}}
 
     def _reaction(self, req, t, ev, sym, digits, exe):
-        """Reaction-rule trade: 1 daily bias · 2–3 the HTF zone and its first touch · 4–8 execution, with the rules
-        checklist underneath — every rule shown with the numbers it was checked with."""
+        """A trade with the rule's evidence (reaction or playbook): 1 daily bias · 2–3 the HTF zone and its first touch ·
+        4–8 execution, with the rules checklist underneath — every rule shown with the numbers it was checked with."""
         long, te = t["dir"] == "long", t["t_entry"]
         D = 86400
         # 1 · daily bias: the bias candle and the close before it
@@ -273,12 +314,13 @@ class Shots:
                     "below": False if long else True},
                    {"kind": "marker", "t": te, "p": t["entry"], "text": "entry", "color": INK, "below": long}]
             panels.append({"symbol": sym, "digits": digits, "tf_secs": zsec, "bars": zb, "show_last": False, "overlays": zov, "weight": 0.9,
-                           "fade_after": te, "title": f"2–3 · {name} zone · first touch by the leg",
+                           "fade_after": te, "title": f"2–3 · {name} zone · first touch" + (" by the leg" if ev.get("rule") == "reaction" else ""),
                            "view": {"from": z0 - 12 * zsec, "to": z1, "margin": 1}})
         panels.append(exe)
         req["panels"] = panels
         req["checklist"] = rule_lines(t, ev, digits)
-        req["header"] += f" · grade {ev.get('grade', '')}"
+        if ev.get("grade"):
+            req["header"] += f" · grade {ev['grade']}"
         req["height"] = 920
         return req
 

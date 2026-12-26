@@ -173,14 +173,30 @@ terminal at `/app/`. The scanner process still owns the cTrader connection (live
   the same rules as the backtest. 5–13 ms per market.
 - **Feed:** all 46 markets subscribe to the broker's live 1m trend bars (Open API 2135, read-only); a minute is closed when
   the next one starts (close = that tick's bid; live bars carry no close) or 3 s after it ends without a tick. Every closed
-  minute → `m1` op → one scan of the markets that changed. History at start (d1 160 d, h4 90 d, h1 48 d, m5 20 d, m1 3 d),
+  minute → `m1` op → one scan of the markets that changed. History at start (d1 160 d, h4 90 d, h1 48 d, m5 30 d, m1 3 d),
   one market's h4/d1/h1/m5 re-read every ~78 s (each market hourly), the last 6 h re-read after a reconnect.
 - **Events** (`ifvg_events`, unique key; a market's first scan after a restart records silently except entries):
   `bias` window open with yesterday's daily bias · `tap` HTF FVG in the bias direction tapped · `sweep` marked level swept
   in the window · `entry` inversion trigger (→ signal) · `exit` the engine's trade hit target/stop. They are the alert
   feed's "IFVG" items (toasts) and phone pushes. The terminal's setup card = the four steps for the open market, the
   scanner card = every market's furthest stage (`/api/v2/analysis/{sym}`, `/api/v2/scanner`, `/api/v2/ifvg/events`).
-- **Live rule = "reaction"** (`ifvg_live.PARAMS`, since 2026-12-21 evening; `entry_rule` in the IFVG backtest form): daily
+- **Live rule since 2026-12-26 = playbook "B · 4H only · entry cap 2.0"** (`ifvg_live.PARAMS`; the user's choice from an
+  AI-lab study; the Backtest form opens on it). 1 bias: yesterday's close above / below the close before it, body ≥ 30 %
+  of the range · 2 level: the first touch of an untouched 4H FVG in the bias direction (≤ 20 days old) since 17:00 NY ·
+  3 the zone holds: no 5m close through its far side before the entry · 4 sweep: in the Asian (20:00–00:00) or NY
+  (08:30–12:00) window a marked level is taken (Asian / previous day / prior NY / equal highs-lows) · 5 entry: a 1–5m
+  candle closes through the leg's newest FVG · 6 the entry is at most 2× the 1H ATR beyond the zone (`zone_max_atr`) ·
+  7 stop beyond the leg, at least 1× the 5m ATR · 8 target the nearest 1H swing ≥ 1.5R · 9 at most 2 trades a day, stop
+  after 2 losses or a win, no entries 30 min after CPI/NFP; account: 1 % risk, −4 % daily loss limit. "Ready" alert =
+  1–4 met and the day's limits not reached (`ifvg::status`, `taken`); the setup card, alerts and trade screenshots show
+  the same nine checks (`ev.dist`, `ev.stop_rule`, `ev.bias` are recorded for both rules). The engine keeps 30 days of
+  5m live (`serve.rs` KEEP) so a 20-day zone's earlier touches are known; replay of NAS100 Sep–Dec 2026: the live
+  engine takes all 10 backtest trades, "ready" shown before 9. **Backtest (server, 2020-01 → 2026-12, 1 % risk):**
+  NAS100 201 tr, 33.8 % wins, +0.32 R, PF 1.44, max DD 26 R, without the best 5 trades +0.11 R; by year 2020 +0.20,
+  2021 −0.07, 2022 +0.15, 2023 +1.00, 2024 +1.19, 2025 +0.71, **2026 −0.52** (29 tr); NY +0.40 R, Asian −0.15 R.
+  XAUUSD + US30 + US500: 592 tr, −0.20 R (gold −0.06, US500 −0.20, US30 −0.33). Forex untested. The AI-lab figure
+  behind the choice (172 tr, 37.2 %, +0.46 R, DD 10 R) stopped at 2026-01-01, before the locked year.
+- **Previous live rule "reaction"** (2026-12-21 → 26; still `entry_rule: reaction` in the backtest form): daily
   bias → in the NY morning the manipulation leg itself makes the **first touch of an unmitigated 4H FVG** (and reaches it)
   → no 5m close beyond the zone's far side → the highest 1–5m FVG of that leg is inverted = entry; stop beyond the leg (at
   least 2× the 5m ATR), target 1H liquidity ≥ 2R; **A+ only** = the leg swept a marked level or a recent intact 15m swing

@@ -157,6 +157,7 @@ struct Cand {
     grade: &'static str, // reaction rule: "A+" (the leg swept liquidity) | "A"; "" in playbook mode
     bias: (Bar, f64),    // yesterday's daily candle and the close before it (this side's orientation)
     raw_stop: f64,       // the stop beyond the leg before the minimum-distance floor
+    dist: f64,           // entry beyond the zone's near side in 1H ATRs (NaN: no zone or no ATR)
 }
 
 struct Side<'a> {
@@ -607,12 +608,16 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                     tr.sweep = sw.unwrap_or(Swept { level: f64::NAN, kind: "", high: false, t: tap.t });
                 }
                 let entry = tr.close;
-                if p.zone_max_atr > 0.0 && !tap.hi.is_nan() {
+                let mut dist = f64::NAN;
+                if !tap.hi.is_nan() {
                     let k1 = bisect_right_e(s.h1, t);
                     let atr = if k1 > 0 { s.h1_atr[k1 - 1] } else { 0.0 };
-                    if atr > 0.0 && (entry - tap.hi) / atr > p.zone_max_atr {
-                        continue; // price came back far above the zone it supposedly reacted from
+                    if atr > 0.0 {
+                        dist = (entry - tap.hi) / atr;
                     }
+                }
+                if p.zone_max_atr > 0.0 && dist > p.zone_max_atr {
+                    continue; // price came back far above the zone it supposedly reacted from
                 }
                 let i5 = bisect_left_t(m5, t); // first 5m candle starting at/after the entry
                 // live: an entry on the newest closed candle has no 5m candle after it yet
@@ -653,7 +658,7 @@ fn side_candidates(s: &Side, p: &Params, long: bool, spread: f64, cost: f64, eve
                 };
                 out.push(Cand {
                     t_entry: t, t_exit, i_entry: i5 - 1, i_exit: k_exit, entry, stop, tp, r, long, open, trig: tr.clone(), tap,
-                    window: kind, ws, we, bias_t: s.d1[k].t, liq_t, grade, bias: (s.d1[k], s.d1[k - 1].c), raw_stop,
+                    window: kind, ws, we, bias_t: s.d1[k].t, liq_t, grade, bias: (s.d1[k], s.d1[k - 1].c), raw_stop, dist,
                 });
             }
         }
@@ -682,21 +687,24 @@ fn evidence(c: &Cand, p: &Params) -> serde_json::Value {
         "inv": {"tf_secs": tr.tf, "t0": tr.t_open, "t1": tr.t},
         "liq_t": c.liq_t, "stop": p.stop, "target": p.target,
     });
+    // the rule and the numbers each of its checks was made with (real prices): screenshots' checklist, AI, setup card
+    ev["rule"] = p.entry_rule.clone().into();
     if !c.grade.is_empty() {
         ev["grade"] = c.grade.into();
-        ev["rule"] = "reaction".into();
-        // the numbers each rule was checked with (real prices)
-        let (b, pc) = c.bias;
-        ev["bias"] = serde_json::json!({"o": b.o * sg, "c": b.c * sg, "h": if c.long { b.h } else { -b.l }, "l": if c.long { b.l } else { -b.h },
-                                        "prev_c": pc * sg, "body": (b.c - b.o).abs() / (b.h - b.l).max(1e-12)});
-        ev["stop_rule"] = serde_json::json!({"leg": c.raw_stop * sg, "floored": (c.stop - c.raw_stop).abs() > 1e-9, "min_atr": p.min_stop_atr,
-                                             "rr": (c.tp - c.entry) / (c.entry - c.stop).max(1e-12), "min_rr": p.min_rr});
-        ev["h1_trend"] = p.h1_trend.into();
-        ev["zone_hold"] = p.zone_hold.into();
-        if c.tap.size_atr.is_finite() && ev["zone"].is_object() {
-            ev["zone"]["size_atr"] = c.tap.size_atr.into();
-            ev["zone_min_atr"] = p.zone_min_atr.into();
-        }
+    }
+    let (b, pc) = c.bias;
+    ev["bias"] = serde_json::json!({"o": b.o * sg, "c": b.c * sg, "h": if c.long { b.h } else { -b.l }, "l": if c.long { b.l } else { -b.h },
+                                    "prev_c": pc * sg, "body": (b.c - b.o).abs() / (b.h - b.l).max(1e-12)});
+    ev["stop_rule"] = serde_json::json!({"leg": c.raw_stop * sg, "floored": (c.stop - c.raw_stop).abs() > 1e-9, "min_atr": p.min_stop_atr,
+                                         "rr": (c.tp - c.entry) / (c.entry - c.stop).max(1e-12), "min_rr": p.min_rr});
+    ev["h1_trend"] = p.h1_trend.into();
+    ev["zone_hold"] = p.zone_hold.into();
+    if c.dist.is_finite() {
+        ev["dist"] = serde_json::json!({"atr": c.dist, "max": p.zone_max_atr});
+    }
+    if c.tap.size_atr.is_finite() && ev["zone"].is_object() {
+        ev["zone"]["size_atr"] = c.tap.size_atr.into();
+        ev["zone_min_atr"] = p.zone_min_atr.into();
     }
     ev
 }
@@ -869,8 +877,8 @@ pub fn status(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Pa
             let k = k as usize;
             let (c, pc) = (s.d1[k], s.d1[k - 1]);
             let bias = p.bias == "none" || (c.c > pc.c && (c.c - c.o).abs() >= p.bias_body * (c.h - c.l));
-            let tap = if p.levels == "none" { None } else { s.taps.iter().filter(|x| x.t >= since && x.t < upto).last().copied() };
-            let tap = tap.map(|x| {
+            let raw_tap = if p.levels == "none" { None } else { s.taps.iter().filter(|x| x.t >= since && x.t < upto).last().copied() };
+            let tap = raw_tap.map(|x| {
                 let (lo, hi) = if long { (x.lo, x.hi) } else { (-x.hi, -x.lo) };
                 json!({"tf": x.tf, "lo": lo, "hi": hi, "t": x.t, "formed": x.formed})
             });
@@ -931,6 +939,28 @@ pub fn status(d1: &[Bar], h4: &[Bar], h1: &[Bar], m5: &[Bar], m1: &[Bar], p: &Pa
                         if !broke && (sw.is_some() || p.min_grade != "A+") {
                             ready = setup.clone();
                         }
+                    }
+                }
+            }
+            // playbook rule: ready = the bias, the newest first touch of an HTF FVG since the trading day began (the one
+            // `run` trades off), the zone still holding and a marked level swept in the window — only the inversion is missing
+            if active && bias && p.entry_rule != "reaction" {
+                if let Some(x) = raw_tap {
+                    let broke = p.zone_hold && {
+                        let (a, b) = (bisect_left_t(s.m5, x.t), bisect_right_e(s.m5, upto));
+                        s.m5_close.first_at_or_below(a, b, x.lo - 1e-9).is_some()
+                    };
+                    let (zlo, zhi) = if long { (x.lo, x.hi) } else { (-x.hi, -x.lo) };
+                    setup = json!({
+                        "grade": "A+",
+                        "zone": {"tf": x.tf, "lo": zlo, "hi": zhi, "formed": x.formed, "tap_t": x.t,
+                                 "size_atr": x.size_atr.is_finite().then_some(x.size_atr)},
+                        "leg": null,
+                        "sweep": if sweep.is_null() { serde_json::Value::Null } else { sweep.clone() },
+                        "held": !broke,
+                    });
+                    if !broke && !sweep.is_null() {
+                        ready = setup.clone();
                     }
                 }
             }

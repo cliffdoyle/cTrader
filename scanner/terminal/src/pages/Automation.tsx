@@ -201,7 +201,7 @@ export function Automation({ user }: { user: User }) {
           <TradesCard />
 
           <section className="card">
-            <header className="card-head"><span>Signals · IFVG reaction (4H, NY morning)</span><span className="grow" />
+            <header className="card-head"><span>Signals · IFVG playbook (4H, Asian + NY)</span><span className="grow" />
               {s && (
                 <div className="seg">
                   <button className={s.signals === "auto" ? "on" : ""} onClick={() => {
@@ -212,7 +212,7 @@ export function Automation({ user }: { user: User }) {
                 </div>
               )}
             </header>
-            <p className="small muted">The Rust engine watches all {st?.engine?.markets ?? 46} markets on the broker's live 1m candles. Entry rule: daily bias → in the NY morning (08:30–12:00 New York) the manipulation leg makes the <b>first touch of an unmitigated, obvious 4H FVG</b> (at least as tall as the 4H ATR) and sweeps liquidity (A+) → the highest 1–5m FVG of that leg is inverted; stop beyond the leg, target 1H liquidity ≥ 2R. An entry is {s?.signals === "auto" ? <b>placed at once</b> : s?.signals === "approve" ? <>shown here for 10 minutes — <b>Approve</b> places it</> : "only alerted"} at your default risk. Backtest 2020→2026 on NAS100, XAUUSD, US30, US500: 94 trades, 36% wins, +0.61 R/trade (PF 1.92); other markets untested.</p>
+            <p className="small muted">The Rust engine watches all {st?.engine?.markets ?? 46} markets on the broker's live 1m candles. Rule (since 26 Dec): daily bias → the <b>first touch of an untouched 4H FVG</b> (≤ 20 days old) since 17:00 NY and the zone holds → in the Asian (20:00–00:00) or NY (08:30–12:00) window a marked high/low is swept → a 1–5m candle closes through the leg's newest FVG, at most 2× the 1H ATR beyond the zone; stop beyond the leg (≥ 1× the 5m ATR), target the nearest 1H swing ≥ 1.5R; 2 trades a day, stop after 2 losses or a win. An entry is {s?.signals === "auto" ? <b>placed at once</b> : s?.signals === "approve" ? <>shown here for 10 minutes — <b>Approve</b> places it</> : "only alerted"} at your default risk. Backtest 2020→2026: NAS100 +0.32 R/trade (201 trades, 2026 −0.52 R); XAUUSD, US30, US500 negative (−0.20 R); forex untested.</p>
             {st?.engine && <p className="small muted"><Signal size={12} /> Engine {st.engine.status}{st.engine.status === "loading" ? ` ${st.engine.loaded}/${st.engine.markets}` : ""} · last scan {st.engine.last_scan ? nyTime(st.engine.last_scan) : "—"} NY{st.engine.scan_ms != null ? ` (${st.engine.scan_ms} ms)` : ""}{st.engine.error ? ` · ${st.engine.error}` : ""}</p>}
             {!pending.length && <div className="empty small">No signal waiting.</div>}
             {pending.map((x) => {

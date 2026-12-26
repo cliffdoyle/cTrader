@@ -181,11 +181,11 @@ STRATEGIES = {
     },
     "ifvg": {
         "name": "IFVG (daily bias → 4H FVG → sweep → 1–5m inversion)",
-        "about": "The IFVG strategy. The form opens on the live rule the engine trades: in the NY morning, with the daily "
-                 "bias, the manipulation leg makes the first touch of an obvious, unmitigated 4H FVG (≥ 1× its ATR) and "
-                 "sweeps liquidity (A+), the zone holds, and the highest 1–5m FVG of that leg is inverted → entry; stop "
-                 "beyond the leg (≥ 2× 5m ATR), target 1H liquidity ≥ 2R. \"Original playbook\" = the first version "
-                 "(Asian + NY, 1H/4H/D levels, 5m trigger, 1.5R).",
+        "about": "The IFVG strategy. The form opens on the live rule the engine trades (since 2026-12-26): daily bias → the "
+                 "first touch of an untouched 4H FVG (≤ 20 days old) since 17:00 NY, the zone holds → in the Asian or NY "
+                 "window a marked level is swept → a 1–5m candle closes through the leg's newest FVG, at most 2× the 1H ATR "
+                 "beyond the zone; stop beyond the leg (≥ 1× 5m ATR), target the nearest 1H swing ≥ 1.5R. \"Original "
+                 "playbook\" = the first version (1H/4H/D levels, 5m trigger, stop beyond the inversion candle).",
         "guide": [
             "Window: only the Asian (20:00–00:00) or NY morning (08:30–12:00) session, New York time. A setup not "
             "triggered by the end of its window is dropped. No entries for 30 min after CPI / NFP (08:30).",
@@ -202,8 +202,11 @@ STRATEGIES = {
             "away, placed on that candle's body — if none, no trade. One position at a time; max 2 trades a day; stop "
             "for the day after a win or 2 losses. Exits checked on 5m.",
         ],
-        "tested": "Live rule (NAS100, XAUUSD, US30, US500 2020→2026): 94 trades, 36% wins, +0.61R/trade, PF 1.92 (2020–23 "
-                  "+0.41, 2024→ +0.77), every market positive; without the 4H FVG size rule 471 trades +0.18R. Original "
+        "tested": "Live rule since 2026-12-26 (playbook · 4H only · entry ≤ 2× 1H ATR · leg stop ≥ 1× 5m ATR · 1.5R), "
+                  "2020→2026-12: NAS100 201 trades, 34% wins, +0.32R/trade, max DD 26R (2026 alone −0.52R; NY window "
+                  "+0.40R, Asian −0.15R); XAUUSD + US30 + US500 592 trades −0.20R (every market negative). Previous live "
+                  "rule (reaction, NY only, obvious 4H FVGs ≥ 1× ATR, A+, 2R) on the 4 markets: 94 trades, 36% wins, "
+                  "+0.61R, PF 1.92. Original "
                   "playbook, NAS100 2020→2026: −0.08R/trade (633 trades, 20% wins); with the stop beyond the "
                   "leg +0.12R (540 trades, in sample +0.07 / out of sample +0.19, max DD 47R); highest-FVG 1–5m trigger + leg stop "
                   "+0.124R (674 trades, +0.131 / +0.114, max DD 37.5R). Bias and the level tap "

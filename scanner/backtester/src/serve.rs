@@ -17,7 +17,9 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 /// Candles kept per timeframe (enough for every look-back the playbook uses).
-const KEEP: [(&str, usize); 5] = [("d1", 400), ("h4", 600), ("h1", 1200), ("m5", 6000), ("m1", 6000)];
+// m5: 30 days (≈ 8,640 candles of a 24 h market) so a 4H FVG up to 20 days old (zone_age_days) still has its whole
+// touch history
+const KEEP: [(&str, usize); 5] = [("d1", 400), ("h4", 600), ("h1", 1200), ("m5", 9000), ("m1", 6000)];
 
 #[derive(Default)]
 struct Market {
